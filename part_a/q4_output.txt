@@ -1,0 +1,36 @@
+######## dyn ping_pong_unequal
+===================================================================================
+Test name: ping_pong_unequal
+===================================================================================
+[Serial]:		[1691.763] ms
+[Parallel + Always Spawn]:		[501.911] ms
+[Parallel + Thread Pool + Spin]:		[432.175] ms
+[Parallel + Thread Pool + Sleep]:		[455.002] ms
+===================================================================================
+######## dyn math_operations_in_tight_for_loop_fewer_tasks
+===================================================================================
+Test name: math_operations_in_tight_for_loop_fewer_tasks
+===================================================================================
+[Serial]:		[541.826] ms
+[Parallel + Always Spawn]:		[516.786] ms
+[Parallel + Thread Pool + Spin]:		[254.510] ms
+[Parallel + Thread Pool + Sleep]:		[339.430] ms
+===================================================================================
+######## static ping_pong_unequal
+===================================================================================
+Test name: ping_pong_unequal
+===================================================================================
+[Serial]:		[1730.285] ms
+[Parallel + Always Spawn]:		[497.559] ms
+[Parallel + Thread Pool + Spin]:		[428.888] ms
+[Parallel + Thread Pool + Sleep]:		[449.279] ms
+===================================================================================
+######## static math_operations_in_tight_for_loop_fewer_tasks
+===================================================================================
+Test name: math_operations_in_tight_for_loop_fewer_tasks
+===================================================================================
+[Serial]:		[517.218] ms
+[Parallel + Always Spawn]:		[534.151] ms
+[Parallel + Thread Pool + Spin]:		[236.391] ms
+[Parallel + Thread Pool + Sleep]:		[322.238] ms
+===================================================================================

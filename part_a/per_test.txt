@@ -1,0 +1,168 @@
+######## simple_test_sync
+===================================================================================
+Test name: simple_test_sync
+===================================================================================
+[Serial]:		[0.000] ms
+[Parallel + Always Spawn]:		[0.327] ms
+[Parallel + Thread Pool + Spin]:		[0.004] ms
+[Parallel + Thread Pool + Sleep]:		[0.364] ms
+===================================================================================
+
+real	0m0.107s
+user	0m0.007s
+sys	0m0.009s
+exit code: 0
+######## ping_pong_equal
+===================================================================================
+Test name: ping_pong_equal
+===================================================================================
+[Serial]:		[906.612] ms
+[Parallel + Always Spawn]:		[382.184] ms
+[Parallel + Thread Pool + Spin]:		[266.939] ms
+[Parallel + Thread Pool + Sleep]:		[330.695] ms
+===================================================================================
+
+real	0m20.048s
+user	0m38.221s
+sys	0m18.296s
+exit code: 0
+######## ping_pong_unequal
+===================================================================================
+Test name: ping_pong_unequal
+===================================================================================
+[Serial]:		[1732.186] ms
+[Parallel + Always Spawn]:		[573.975] ms
+[Parallel + Thread Pool + Spin]:		[483.671] ms
+[Parallel + Thread Pool + Sleep]:		[599.535] ms
+===================================================================================
+
+real	0m25.660s
+user	0m58.951s
+sys	0m21.533s
+exit code: 0
+######## super_light
+===================================================================================
+Test name: super_light
+===================================================================================
+[Serial]:		[57.410] ms
+[Parallel + Always Spawn]:		[140.060] ms
+[Parallel + Thread Pool + Spin]:		[34.686] ms
+[Parallel + Thread Pool + Sleep]:		[107.777] ms
+===================================================================================
+
+real	0m2.308s
+user	0m3.008s
+sys	0m2.452s
+exit code: 0
+######## super_super_light
+===================================================================================
+Test name: super_super_light
+===================================================================================
+[Serial]:		[5.559] ms
+[Parallel + Always Spawn]:		[138.723] ms
+[Parallel + Thread Pool + Spin]:		[30.834] ms
+[Parallel + Thread Pool + Sleep]:		[89.832] ms
+===================================================================================
+
+real	0m0.909s
+user	0m0.325s
+sys	0m1.302s
+exit code: 0
+######## recursive_fibonacci
+===================================================================================
+Test name: recursive_fibonacci
+===================================================================================
+[Serial]:		[818.637] ms
+[Parallel + Always Spawn]:		[246.950] ms
+[Parallel + Thread Pool + Spin]:		[347.803] ms
+[Parallel + Thread Pool + Sleep]:		[294.849] ms
+===================================================================================
+
+real	0m5.535s
+user	0m22.580s
+sys	0m0.316s
+exit code: 0
+######## math_operations_in_tight_for_loop
+===================================================================================
+Test name: math_operations_in_tight_for_loop
+===================================================================================
+[Serial]:		[555.864] ms
+[Parallel + Always Spawn]:		[853.534] ms
+[Parallel + Thread Pool + Spin]:		[294.675] ms
+[Parallel + Thread Pool + Sleep]:		[691.365] ms
+===================================================================================
+
+real	0m7.617s
+user	0m11.323s
+sys	0m5.961s
+exit code: 0
+######## math_operations_in_tight_for_loop_fewer_tasks
+===================================================================================
+Test name: math_operations_in_tight_for_loop_fewer_tasks
+===================================================================================
+[Serial]:		[540.081] ms
+[Parallel + Always Spawn]:		[893.896] ms
+[Parallel + Thread Pool + Spin]:		[368.875] ms
+[Parallel + Thread Pool + Sleep]:		[726.054] ms
+===================================================================================
+
+real	0m8.118s
+user	0m11.536s
+sys	0m6.997s
+exit code: 0
+######## math_operations_in_tight_for_loop_fan_in
+===================================================================================
+Test name: math_operations_in_tight_for_loop_fan_in
+===================================================================================
+[Serial]:		[318.422] ms
+[Parallel + Always Spawn]:		[158.353] ms
+[Parallel + Thread Pool + Spin]:		[124.114] ms
+[Parallel + Thread Pool + Sleep]:		[161.214] ms
+===================================================================================
+
+real	0m2.612s
+user	0m6.381s
+sys	0m1.087s
+exit code: 0
+######## math_operations_in_tight_for_loop_reduction_tree
+===================================================================================
+Test name: math_operations_in_tight_for_loop_reduction_tree
+===================================================================================
+[Serial]:		[281.181] ms
+[Parallel + Always Spawn]:		[90.585] ms
+[Parallel + Thread Pool + Spin]:		[94.926] ms
+[Parallel + Thread Pool + Sleep]:		[115.387] ms
+===================================================================================
+
+real	0m1.913s
+user	0m6.353s
+sys	0m0.192s
+exit code: 0
+######## spin_between_run_calls
+===================================================================================
+Test name: spin_between_run_calls
+===================================================================================
+[Serial]:		[269.947] ms
+[Parallel + Always Spawn]:		[137.167] ms
+[Parallel + Thread Pool + Spin]:		[304.711] ms
+[Parallel + Thread Pool + Sleep]:		[170.640] ms
+===================================================================================
+
+real	0m3.014s
+user	0m6.493s
+sys	0m2.651s
+exit code: 0
+######## mandelbrot_chunked
+===================================================================================
+Test name: mandelbrot_chunked
+===================================================================================
+[Serial]:		[425.532] ms
+[Parallel + Always Spawn]:		[66.580] ms
+[Parallel + Thread Pool + Spin]:		[69.276] ms
+[Parallel + Thread Pool + Sleep]:		[124.028] ms
+===================================================================================
+
+real	0m9.246s
+user	0m17.461s
+sys	0m6.800s
+exit code: 0

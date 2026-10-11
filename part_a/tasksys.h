@@ -3,10 +3,14 @@
 
 #include "itasksys.h"
 
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
+#include <vector>
+
 /*
- * TaskSystemSerial: This class is the student's implementation of a
- * serial task execution engine.  See definition of ITaskSystem in
- * itasksys.h for documentation of the ITaskSystem interface.
+ * TaskSystemSerial: serial task execution engine.
  */
 class TaskSystemSerial: public ITaskSystem {
     public:
@@ -20,10 +24,8 @@ class TaskSystemSerial: public ITaskSystem {
 };
 
 /*
- * TaskSystemParallelSpawn: This class is the student's implementation of a
- * parallel task execution engine that spawns threads in every run()
- * call.  See definition of ITaskSystem in itasksys.h for documentation
- * of the ITaskSystem interface.
+ * TaskSystemParallelSpawn: spawns threads in every run() call and joins
+ * them before returning. Tasks are handed out dynamically.
  */
 class TaskSystemParallelSpawn: public ITaskSystem {
     public:
@@ -34,13 +36,14 @@ class TaskSystemParallelSpawn: public ITaskSystem {
         TaskID runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
                                 const std::vector<TaskID>& deps);
         void sync();
+    private:
+        int num_threads_;
 };
 
 /*
- * TaskSystemParallelThreadPoolSpinning: This class is the student's
- * implementation of a parallel task execution engine that uses a
- * thread pool. See definition of ITaskSystem in itasksys.h for
- * documentation of the ITaskSystem interface.
+ * TaskSystemParallelThreadPoolSpinning: persistent pool of num_threads-1
+ * workers that spin waiting for work; the calling thread also works and
+ * spins until the launch has completed.
  */
 class TaskSystemParallelThreadPoolSpinning: public ITaskSystem {
     public:
@@ -51,13 +54,26 @@ class TaskSystemParallelThreadPoolSpinning: public ITaskSystem {
         TaskID runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
                                 const std::vector<TaskID>& deps);
         void sync();
+    private:
+        // Try to claim and execute one task. Returns true if a task was run.
+        bool tryRunOne();
+        void workerLoop();
+
+        std::vector<std::thread> workers_;
+        // Writes happen under mtx_. The atomics exist so idle spinners can
+        // poll without touching the mutex (cheap read-only polling).
+        std::mutex mtx_;
+        IRunnable* runnable_;
+        std::atomic<int> num_total_;
+        std::atomic<int> next_task_;
+        std::atomic<int> num_done_;
+        std::atomic<bool> stop_;
 };
 
 /*
- * TaskSystemParallelThreadPoolSleeping: This class is the student's
- * optimized implementation of a parallel task execution engine that uses
- * a thread pool. See definition of ITaskSystem in
- * itasksys.h for documentation of the ITaskSystem interface.
+ * TaskSystemParallelThreadPoolSleeping: persistent pool of num_threads-1
+ * workers that sleep on a condition variable when idle; the caller of
+ * run() helps, then sleeps until the launch has completed.
  */
 class TaskSystemParallelThreadPoolSleeping: public ITaskSystem {
     public:
@@ -68,6 +84,26 @@ class TaskSystemParallelThreadPoolSleeping: public ITaskSystem {
         TaskID runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
                                 const std::vector<TaskID>& deps);
         void sync();
+        void reportBusy();                  // debug aid: prints per-thread busy time (-DTRACE_BUSY)
+    private:
+        void workerLoop(int id);
+        bool reported_;
+
+        int num_participants_;              // workers + the calling thread
+        std::vector<long long> busy_ns_;    // per-thread busy time (only filled with -DTRACE_BUSY)
+        std::vector<std::thread> workers_;
+        std::mutex mtx_;                    // protects runnable_, num_total_, gen_, stop_
+        std::condition_variable cv_work_;   // idle workers sleep here
+        std::condition_variable cv_done_;   // run() sleeps here
+        IRunnable* runnable_;
+        int num_total_;
+        unsigned gen_;                      // launch counter, bumped per run()
+        bool stop_;
+        // High 32 bits: generation, low 32 bits: next unclaimed task index.
+        // Claiming is a lock-free CAS that only succeeds for the CURRENT
+        // generation, so a late worker can never grab a task from a newer launch.
+        std::atomic<unsigned long long> state_;
+        std::atomic<int> num_done_;
 };
 
 #endif
