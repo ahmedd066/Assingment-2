@@ -1,0 +1,112 @@
+runtasks_ref
+Linux x86_64
+================================================================================
+Running task system grading harness... (11 total tests)
+  - Detected CPU with 12 execution contexts
+  - Task system configured to use at most 24 threads
+================================================================================
+================================================================================
+Executing test: super_super_light...
+Reference binary: ./runtasks_ref_linux
+Results for: super_super_light
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                13.204    9.955       1.33  (NOT OK)
+[Parallel + Always Spawn]               601.36    631.597     0.95  (OK)
+[Parallel + Thread Pool + Spin]         3.529     90.05       0.04  (OK)
+[Parallel + Thread Pool + Sleep]        146.227   150.235     0.97  (OK)
+================================================================================
+Executing test: super_light...
+Reference binary: ./runtasks_ref_linux
+Results for: super_light
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                103.148   104.558     0.99  (OK)
+[Parallel + Always Spawn]               778.808   1014.058    0.77  (OK)
+[Parallel + Thread Pool + Spin]         22.675    106.032     0.21  (OK)
+[Parallel + Thread Pool + Sleep]        186.27    196.937     0.95  (OK)
+================================================================================
+Executing test: ping_pong_equal...
+Reference binary: ./runtasks_ref_linux
+Results for: ping_pong_equal
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                1660.426  1688.375    0.98  (OK)
+[Parallel + Always Spawn]               596.293   600.441     0.99  (OK)
+[Parallel + Thread Pool + Spin]         355.487   433.317     0.82  (OK)
+[Parallel + Thread Pool + Sleep]        428.93    394.777     1.09  (OK)
+================================================================================
+Executing test: ping_pong_unequal...
+Reference binary: ./runtasks_ref_linux
+Results for: ping_pong_unequal
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                2601.393  2653.355    0.98  (OK)
+[Parallel + Always Spawn]               696.408   716.97      0.97  (OK)
+[Parallel + Thread Pool + Spin]         440.102   622.031     0.71  (OK)
+[Parallel + Thread Pool + Sleep]        547.42    551.308     0.99  (OK)
+================================================================================
+Executing test: recursive_fibonacci...
+Reference binary: ./runtasks_ref_linux
+Results for: recursive_fibonacci
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                1464.853  2125.73     0.69  (OK)
+[Parallel + Always Spawn]               277.787   398.745     0.70  (OK)
+[Parallel + Thread Pool + Spin]         267.089   475.467     0.56  (OK)
+[Parallel + Thread Pool + Sleep]        266.866   385.252     0.69  (OK)
+================================================================================
+Executing test: math_operations_in_tight_for_loop...
+Reference binary: ./runtasks_ref_linux
+Results for: math_operations_in_tight_for_loop
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                880.976   910.528     0.97  (OK)
+[Parallel + Always Spawn]               3041.691  5283.39     0.58  (OK)
+[Parallel + Thread Pool + Spin]         286.746   632.736     0.45  (OK)
+[Parallel + Thread Pool + Sleep]        758.959   1007.555    0.75  (OK)
+================================================================================
+Executing test: math_operations_in_tight_for_loop_fewer_tasks...
+Reference binary: ./runtasks_ref_linux
+Results for: math_operations_in_tight_for_loop_fewer_tasks
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                881.002   908.712     0.97  (OK)
+[Parallel + Always Spawn]               1372.014  5756.295    0.24  (OK)
+[Parallel + Thread Pool + Spin]         324.539   644.969     0.50  (OK)
+[Parallel + Thread Pool + Sleep]        1654.267  1052.542    1.57  (NOT OK)
+================================================================================
+Executing test: math_operations_in_tight_for_loop_fan_in...
+Reference binary: ./runtasks_ref_linux
+Results for: math_operations_in_tight_for_loop_fan_in
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                451.809   469.162     0.96  (OK)
+[Parallel + Always Spawn]               464.132   458.779     1.01  (OK)
+[Parallel + Thread Pool + Spin]         86.061    151.436     0.57  (OK)
+[Parallel + Thread Pool + Sleep]        141.873   138.125     1.03  (OK)
+================================================================================
+Executing test: math_operations_in_tight_for_loop_reduction_tree...
+Reference binary: ./runtasks_ref_linux
+Results for: math_operations_in_tight_for_loop_reduction_tree
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                447.402   467.308     0.96  (OK)
+[Parallel + Always Spawn]               94.578    144.674     0.65  (OK)
+[Parallel + Thread Pool + Spin]         86.033    109.418     0.79  (OK)
+[Parallel + Thread Pool + Sleep]        90.463    95.224      0.95  (OK)
+================================================================================
+Executing test: spin_between_run_calls...
+Reference binary: ./runtasks_ref_linux
+Results for: spin_between_run_calls
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                513.665   755.839     0.68  (OK)
+[Parallel + Always Spawn]               265.985   395.138     0.67  (OK)
+[Parallel + Thread Pool + Spin]         617.978   689.639     0.90  (OK)
+[Parallel + Thread Pool + Sleep]        266.582   393.676     0.68  (OK)
+================================================================================
+Executing test: mandelbrot_chunked...
+Reference binary: ./runtasks_ref_linux
+Results for: mandelbrot_chunked
+                                        STUDENT   REFERENCE   PERF?
+[Serial]                                418.281   594.965     0.70  (OK)
+[Parallel + Always Spawn]               45.074    58.377      0.77  (OK)
+[Parallel + Thread Pool + Spin]         50.543    63.26       0.80  (OK)
+[Parallel + Thread Pool + Sleep]        50.309    52.967      0.95  (OK)
+================================================================================
+Overall performance results
+[Serial]                                : Perf did not pass all tests
+[Parallel + Always Spawn]               : All passed Perf
+[Parallel + Thread Pool + Spin]         : All passed Perf
+[Parallel + Thread Pool + Sleep]        : Perf did not pass all tests

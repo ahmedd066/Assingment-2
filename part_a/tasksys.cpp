@@ -1,261 +1,199 @@
 #include "tasksys.h"
 
-#ifdef TRACE_BUSY
 #include <algorithm>
-#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <chrono>
+#if defined(__x86_64__) || defined(__i386__)
+#include <immintrin.h>
+#endif
+
+#ifdef TRACE_BUSY
 static inline long long now_ns() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
-#define BUSY_BEGIN long long _busy_t0 = now_ns();
-#define BUSY_END(id) busy_ns_[id] += now_ns() - _busy_t0;
+#define BUSY_BEGIN long long _t0 = now_ns();
+#define BUSY_END(id) busy_ns_[id] += now_ns() - _t0;
 #else
 #define BUSY_BEGIN
 #define BUSY_END(id)
 #endif
 
-#ifdef TRACE_BUSY
-// The test driver never destroys the task system, so also report at exit.
-static std::vector<TaskSystemParallelThreadPoolSleeping*>& busy_registry() {
-    static std::vector<TaskSystemParallelThreadPoolSleeping*> r;
-    return r;
-}
-static void report_all_busy_at_exit() {
-    for (auto* p : busy_registry()) p->reportBusy();
-}
-#endif
-
 IRunnable::~IRunnable() {}
-
 ITaskSystem::ITaskSystem(int num_threads) {}
 ITaskSystem::~ITaskSystem() {}
 
-/*
- * ================================================================
- * Serial task system implementation
- * ================================================================
- */
+static const ull_t CLOSED_IDX = 0xffffffffULL;   
 
-const char* TaskSystemSerial::name() {
-    return "Serial";
+static inline void cpu_relax() {
+#if defined(__x86_64__) || defined(__i386__)
+    _mm_pause();
+#elif defined(__aarch64__)
+    asm volatile("yield");
+#endif
 }
 
-TaskSystemSerial::TaskSystemSerial(int num_threads): ITaskSystem(num_threads) {
+static inline void backoff(int& spins) {
+    if (++spins < 128) cpu_relax();
+    else std::this_thread::yield();
 }
 
-TaskSystemSerial::~TaskSystemSerial() {}
-
-void TaskSystemSerial::run(IRunnable* runnable, int num_total_tasks) {
-    for (int i = 0; i < num_total_tasks; i++) {
-        runnable->runTask(i, num_total_tasks);
+static inline int claimLoop(std::atomic<ull_t>& state, unsigned g, IRunnable* r, int n) {
+    int ran = 0;
+    for (;;) {
+        ull_t s = state.load();
+        if ((unsigned)(s >> 32) != g) break;
+        unsigned idx = (unsigned)(s & 0xffffffffULL);
+        if (idx >= (unsigned)n) break;
+        if (!state.compare_exchange_weak(s, s + 1)) continue;
+        r->runTask((int)idx, n);
+        ran++;
     }
+    return ran;
 }
 
+const char* TaskSystemSerial::name() { return "Serial"; }
+TaskSystemSerial::TaskSystemSerial(int num_threads): ITaskSystem(num_threads) {}
+TaskSystemSerial::~TaskSystemSerial() {}
+void TaskSystemSerial::run(IRunnable* runnable, int num_total_tasks) {
+    for (int i = 0; i < num_total_tasks; i++) runnable->runTask(i, num_total_tasks);
+}
 TaskID TaskSystemSerial::runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
                                           const std::vector<TaskID>& deps) {
-    // You do not need to implement this method.
+    run(runnable, num_total_tasks);
     return 0;
 }
+void TaskSystemSerial::sync() {}
 
-void TaskSystemSerial::sync() {
-    // You do not need to implement this method.
-    return;
-}
-
-/*
- * ================================================================
- * Parallel + Always Spawn
- *
- * Every run() spawns num_threads-1 threads and the calling thread acts as
- * the last worker, so at most num_threads threads are ever used. Tasks are
- * claimed dynamically via an atomic counter, so uneven task costs balance
- * themselves. join() establishes the happens-before edge that makes every
- * task's effects visible to the caller when run() returns.
- * ================================================================
- */
-
-const char* TaskSystemParallelSpawn::name() {
-    return "Parallel + Always Spawn";
-}
-
+const char* TaskSystemParallelSpawn::name() { return "Parallel + Always Spawn"; }
 TaskSystemParallelSpawn::TaskSystemParallelSpawn(int num_threads): ITaskSystem(num_threads) {
     num_threads_ = num_threads < 1 ? 1 : num_threads;
 }
-
 TaskSystemParallelSpawn::~TaskSystemParallelSpawn() {}
 
-void TaskSystemParallelSpawn::run(IRunnable* runnable, int num_total_tasks) {
-    if (num_total_tasks <= 0) return;
+namespace {
+struct PaddedCounter {
+    char a[64];
+    std::atomic<int> v;
+    char b[64];
+    PaddedCounter() : v(0) {}
+};
+}
 
-    std::atomic<int> next(0);
-    auto worker = [&]() {
+void TaskSystemParallelSpawn::run(IRunnable* runnable, int num_total_tasks) {
+    const int n = num_total_tasks;
+    if (n <= 0) return;
+    int nthreads = std::min(num_threads_, n);
+    if (nthreads == 1) {
+        for (int i = 0; i < n; i++) runnable->runTask(i, n);
+        return;
+    }
+    PaddedCounter next;
+    PaddedCounter* nextp = &next;
+    auto worker = [nextp, runnable, n]() {
         for (;;) {
-            int i = next.fetch_add(1, std::memory_order_relaxed);
-            if (i >= num_total_tasks) break;
-            runnable->runTask(i, num_total_tasks);
+            int i = nextp->v.fetch_add(1, std::memory_order_relaxed);
+            if (i >= n) break;
+            runnable->runTask(i, n);
         }
     };
-
-    // No point in more threads than tasks.
-    int nthreads = num_threads_ < num_total_tasks ? num_threads_ : num_total_tasks;
     std::vector<std::thread> threads;
     threads.reserve(nthreads - 1);
-    for (int t = 0; t < nthreads - 1; t++) {
-        threads.emplace_back(worker);
-    }
-    worker();  // calling thread participates
-    for (auto& th : threads) th.join();
+    for (int t = 0; t < nthreads - 1; t++) threads.emplace_back(worker);
+    worker();                                   
+    for (auto& th : threads) th.join();         
 }
-
 TaskID TaskSystemParallelSpawn::runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
                                                  const std::vector<TaskID>& deps) {
-    // You do not need to implement this method.
+    run(runnable, num_total_tasks);
     return 0;
 }
+void TaskSystemParallelSpawn::sync() {}
 
-void TaskSystemParallelSpawn::sync() {
-    // You do not need to implement this method.
-    return;
-}
+const char* TaskSystemParallelThreadPoolSpinning::name() { return "Parallel + Thread Pool + Spin"; }
 
-/*
- * ================================================================
- * Parallel Thread Pool Spinning
- *
- * num_threads-1 persistent workers plus the calling thread. All shared
- * state lives under one mutex; idle workers spin (lock, check, unlock).
- * Task completion is counted in num_done_, so run() returns only when
- * every task has FINISHED (not merely been claimed). Because next_task_,
- * runnable_ and num_total_ are read together under the lock, a worker can
- * never pair a stale runnable with a new launch's task index.
- * ================================================================
- */
-
-const char* TaskSystemParallelThreadPoolSpinning::name() {
-    return "Parallel + Thread Pool + Spin";
-}
-
-TaskSystemParallelThreadPoolSpinning::TaskSystemParallelThreadPoolSpinning(int num_threads): ITaskSystem(num_threads) {
-    runnable_ = nullptr;
-    num_total_ = 0;
-    next_task_ = 0;
-    num_done_ = 0;
-    stop_ = false;
-    int nworkers = (num_threads < 1 ? 1 : num_threads) - 1;
-    for (int t = 0; t < nworkers; t++) {
+TaskSystemParallelThreadPoolSpinning::TaskSystemParallelThreadPoolSpinning(int num_threads)
+    : ITaskSystem(num_threads) {
+    num_threads_ = num_threads < 1 ? 1 : num_threads;
+    stop_.store(false);
+    runnable_.store(nullptr);
+    total_.store(0);
+    gen_ = 0;
+    state_.store(CLOSED_IDX);       
+    done_.store(0);
+    for (int t = 0; t < num_threads_ - 1; t++)
         workers_.emplace_back(&TaskSystemParallelThreadPoolSpinning::workerLoop, this);
-    }
 }
 
 TaskSystemParallelThreadPoolSpinning::~TaskSystemParallelThreadPoolSpinning() {
-    stop_.store(true, std::memory_order_release);
+    stop_.store(true);
     for (auto& th : workers_) th.join();
 }
 
-bool TaskSystemParallelThreadPoolSpinning::tryRunOne() {
-    // Cheap lock-free pre-check so idle spinners don't fight over the mutex.
-    if (next_task_.load(std::memory_order_acquire) >= num_total_.load(std::memory_order_acquire))
-        return false;
-
-    IRunnable* r;
-    int n, i;
-    {
-        std::lock_guard<std::mutex> lk(mtx_);
-        // Re-check under the lock: the launch may have been claimed or retired.
-        if (next_task_.load(std::memory_order_relaxed) >= num_total_.load(std::memory_order_relaxed))
-            return false;
-        i = next_task_.load(std::memory_order_relaxed);
-        next_task_.store(i + 1, std::memory_order_relaxed);
-        r = runnable_;
-        n = num_total_.load(std::memory_order_relaxed);
-    }
-    r->runTask(i, n);
-    num_done_.fetch_add(1, std::memory_order_acq_rel);
-    return true;
-}
-
 void TaskSystemParallelThreadPoolSpinning::workerLoop() {
-    while (!stop_.load(std::memory_order_acquire)) {
-        tryRunOne();
+    unsigned my_gen = 0;
+    int spins = 0;
+    while (!stop_.load(std::memory_order_relaxed)) {
+        ull_t s = state_.load();
+        unsigned g = (unsigned)(s >> 32);
+        if (g == my_gen || (s & 0xffffffffULL) == CLOSED_IDX) {
+            backoff(spins);
+            continue;
+        }
+        spins = 0;
+        IRunnable* r = runnable_.load();
+        int n = total_.load();
+        my_gen = g;
+        int ran = claimLoop(state_, g, r, n);
+        if (ran > 0) done_.fetch_add(ran);
     }
 }
 
 void TaskSystemParallelThreadPoolSpinning::run(IRunnable* runnable, int num_total_tasks) {
-    if (num_total_tasks <= 0) return;
-    {
-        std::lock_guard<std::mutex> lk(mtx_);
-        runnable_ = runnable;
-        num_done_.store(0, std::memory_order_relaxed);
-        next_task_.store(0, std::memory_order_relaxed);
-        // Publish the launch last: spinners only look at work once total > 0.
-        num_total_.store(num_total_tasks, std::memory_order_release);
+    const int n = num_total_tasks;
+    if (n <= 0) return;
+    if (num_threads_ == 1 || n == 1) {         
+        for (int i = 0; i < n; i++) runnable->runTask(i, n);
+        return;
     }
-    // Caller helps, then spins (lock-free) until all tasks have finished.
-    while (num_done_.load(std::memory_order_acquire) < num_total_tasks) {
-        tryRunOne();
-    }
-    // Retire the launch so no worker can claim from it afterwards.
-    std::lock_guard<std::mutex> lk(mtx_);
-    num_total_.store(0, std::memory_order_release);
-    next_task_.store(0, std::memory_order_release);
-    runnable_ = nullptr;
-}
+    unsigned g = ++gen_;
+    done_.store(0);
+    runnable_.store(runnable);
+    total_.store(n);
+    state_.store((ull_t)g << 32);              
 
+    int ran = claimLoop(state_, g, runnable, n);   
+    if (ran > 0) done_.fetch_add(ran);
+
+    int spins = 0;
+    while (done_.load() < n) backoff(spins);    
+
+    state_.store(((ull_t)g << 32) | CLOSED_IDX);  
+}
 TaskID TaskSystemParallelThreadPoolSpinning::runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
                                                               const std::vector<TaskID>& deps) {
-    // You do not need to implement this method.
+    run(runnable, num_total_tasks);
     return 0;
 }
+void TaskSystemParallelThreadPoolSpinning::sync() {}
 
-void TaskSystemParallelThreadPoolSpinning::sync() {
-    // You do not need to implement this method.
-    return;
-}
+const char* TaskSystemParallelThreadPoolSleeping::name() { return "Parallel + Thread Pool + Sleep"; }
 
-/*
- * ================================================================
- * Parallel Thread Pool Sleeping
- *
- * num_threads-1 persistent workers sleep on cv_work_; the caller of run()
- * also executes tasks, then sleeps on cv_done_ until stragglers finish. Every wait uses a predicate evaluated under the mutex,
- * so a notification sent between "check" and "wait" cannot be lost: the
- * check and the atomic release-and-block are one step inside wait().
- *
- * The mutex is taken once per launch per worker, NOT once per task. Tasks
- * are claimed lock-free with a CAS on a 64-bit word holding (generation,
- * next index); the generation makes a late worker's claim fail instead of
- * stealing a task from a newer launch. Workers add up the tasks they ran
- * and bump num_done_ once; whoever completes the count locks/unlocks the
- * mutex and then notifies, so the caller cannot miss the wake-up.
- * ================================================================
- */
-
-const char* TaskSystemParallelThreadPoolSleeping::name() {
-    return "Parallel + Thread Pool + Sleep";
-}
-
-TaskSystemParallelThreadPoolSleeping::TaskSystemParallelThreadPoolSleeping(int num_threads): ITaskSystem(num_threads) {
+TaskSystemParallelThreadPoolSleeping::TaskSystemParallelThreadPoolSleeping(int num_threads)
+    : ITaskSystem(num_threads) {
     runnable_ = nullptr;
     num_total_ = 0;
     gen_ = 0;
     stop_ = false;
-    state_.store(0);
+    state_.store(CLOSED_IDX);
     num_done_.store(0);
-    // The calling thread of run() also executes tasks, so it is the
-    // num_threads-th thread: never more than num_threads threads in total.
-    int nworkers = (num_threads < 1 ? 1 : num_threads) - 1;
-    num_participants_ = nworkers + 1;   // the caller of run() has id == nworkers
+    num_workers_ = (num_threads < 1 ? 1 : num_threads) - 1;
+    num_participants_ = num_workers_ + 1;       
     busy_ns_.assign(num_participants_, 0);
     reported_ = false;
-#ifdef TRACE_BUSY
-    if (busy_registry().empty()) std::atexit(report_all_busy_at_exit);
-    busy_registry().push_back(this);
-#endif
-    for (int t = 0; t < nworkers; t++) {
+    for (int t = 0; t < num_workers_; t++)
         workers_.emplace_back(&TaskSystemParallelThreadPoolSleeping::workerLoop, this, t);
-    }
 }
 
 TaskSystemParallelThreadPoolSleeping::~TaskSystemParallelThreadPoolSleeping() {
@@ -267,8 +205,6 @@ TaskSystemParallelThreadPoolSleeping::~TaskSystemParallelThreadPoolSleeping() {
     for (auto& th : workers_) th.join();
 #ifdef TRACE_BUSY
     reportBusy();
-    busy_registry().erase(std::remove(busy_registry().begin(), busy_registry().end(), this),
-                          busy_registry().end());
 #endif
 }
 
@@ -286,6 +222,30 @@ void TaskSystemParallelThreadPoolSleeping::reportBusy() {
 #endif
 }
 
+int TaskSystemParallelThreadPoolSleeping::runShare(int id, IRunnable* r, int n, unsigned g) {
+    int ran = 0;
+#if defined(STATIC_BLOCK)
+    int lo = (int)((long long)id * n / num_participants_);
+    int hi = (int)((long long)(id + 1) * n / num_participants_);
+    for (int i = lo; i < hi; i++) { BUSY_BEGIN r->runTask(i, n); BUSY_END(id) ran++; }
+#elif defined(STATIC_ASSIGN)
+    for (int i = id; i < n; i += num_participants_) { BUSY_BEGIN r->runTask(i, n); BUSY_END(id) ran++; }
+#else
+    for (;;) {
+        ull_t s = state_.load();
+        if ((unsigned)(s >> 32) != g) break;
+        unsigned idx = (unsigned)(s & 0xffffffffULL);
+        if (idx >= (unsigned)n) break;
+        if (!state_.compare_exchange_weak(s, s + 1)) continue;
+        BUSY_BEGIN
+        r->runTask((int)idx, n);
+        BUSY_END(id)
+        ran++;
+    }
+#endif
+    return ran;
+}
+
 void TaskSystemParallelThreadPoolSleeping::workerLoop(int id) {
     unsigned my_gen = 0;
     for (;;) {
@@ -293,60 +253,17 @@ void TaskSystemParallelThreadPoolSleeping::workerLoop(int id) {
         int n;
         {
             std::unique_lock<std::mutex> lk(mtx_);
-            // Check-then-sleep is atomic inside wait(): a launch published
-            // before we get here is seen by the predicate, one published
-            // after we block wakes us. No wake-up can be lost.
             cv_work_.wait(lk, [&] { return stop_ || gen_ != my_gen; });
             if (stop_) return;
             my_gen = gen_;
             r = runnable_;
             n = num_total_;
         }
-
-        int ran = 0;
-#if defined(STATIC_BLOCK)
-        // Static contiguous blocks: thread id runs tasks [id*n/P, (id+1)*n/P).
-        {
-            int lo = (int)((long long)id * n / num_participants_);
-            int hi = (int)((long long)(id + 1) * n / num_participants_);
-            for (int i = lo; i < hi; i++) {
-                BUSY_BEGIN
-                r->runTask(i, n);
-                BUSY_END(id)
-                ran++;
-            }
-        }
-#elif defined(STATIC_ASSIGN)
-        // Static interleaved assignment: thread id runs tasks id, id+P, id+2P, ...
-        for (int i = id; i < n; i += num_participants_) {
-            BUSY_BEGIN
-            r->runTask(i, n);
-            BUSY_END(id)
-            ran++;
-        }
-#else
-        // Claim tasks lock-free until this launch has none left.
-        for (;;) {
-            unsigned long long s = state_.load(std::memory_order_acquire);
-            if ((unsigned)(s >> 32) != my_gen) break;        // a newer launch
-            int idx = (int)(s & 0xffffffffULL);
-            if (idx >= n) break;                              // nothing left
-            if (!state_.compare_exchange_weak(s, s + 1, std::memory_order_acq_rel))
-                continue;
-            BUSY_BEGIN
-            r->runTask(idx, n);
-            BUSY_END(id)
-            ran++;
-        }
-#endif
-
+        int ran = runShare(id, r, n, my_gen);
         if (ran > 0) {
-            int prev = num_done_.fetch_add(ran, std::memory_order_acq_rel);
+            int prev = num_done_.fetch_add(ran);
             if (prev + ran == n) {
-                // Last finisher. Taking the lock before notify guarantees the
-                // caller is either not yet checking (will see the new count)
-                // or already asleep (will be woken).
-                { std::lock_guard<std::mutex> lk(mtx_); }
+                { std::lock_guard<std::mutex> lk(mtx_); }   
                 cv_done_.notify_one();
             }
         }
@@ -354,80 +271,41 @@ void TaskSystemParallelThreadPoolSleeping::workerLoop(int id) {
 }
 
 void TaskSystemParallelThreadPoolSleeping::run(IRunnable* runnable, int num_total_tasks) {
-    if (num_total_tasks <= 0) return;
     const int n = num_total_tasks;
+    if (n <= 0) return;
+    if (num_workers_ == 0 || n == 1) {          
+        for (int i = 0; i < n; i++) runnable->runTask(i, n);
+        return;
+    }
 
     unsigned g;
     {
         std::lock_guard<std::mutex> lk(mtx_);
         runnable_ = runnable;
         num_total_ = n;
-        num_done_.store(0, std::memory_order_relaxed);
+        num_done_.store(0);
         g = ++gen_;
-        state_.store(((unsigned long long)g << 32), std::memory_order_release);
+        state_.store((ull_t)g << 32);
     }
-    cv_work_.notify_all();
-
-    // The caller helps. For tiny launches it may finish everything before
-    // any worker has even woken up, avoiding both wake-up latencies.
-    int ran = 0;
-    const int me = num_participants_ - 1;   // the caller's slot
-    (void)me;
-#if defined(STATIC_BLOCK)
-    {
-        int lo = (int)((long long)me * n / num_participants_);
-        int hi = (int)((long long)(me + 1) * n / num_participants_);
-        for (int i = lo; i < hi; i++) {
-            BUSY_BEGIN
-            runnable->runTask(i, n);
-            BUSY_END(me)
-            ran++;
-        }
-    }
-#elif defined(STATIC_ASSIGN)
-    for (int i = me; i < n; i += num_participants_) {
-        BUSY_BEGIN
-        runnable->runTask(i, n);
-        BUSY_END(me)
-        ran++;
-    }
+#if defined(STATIC_BLOCK) || defined(STATIC_ASSIGN)
+    cv_work_.notify_all();                  
 #else
-    for (;;) {
-        unsigned long long s = state_.load(std::memory_order_acquire);
-        if ((unsigned)(s >> 32) != g) break;
-        int idx = (int)(s & 0xffffffffULL);
-        if (idx >= n) break;
-        if (!state_.compare_exchange_weak(s, s + 1, std::memory_order_acq_rel))
-            continue;
-        BUSY_BEGIN
-        runnable->runTask(idx, n);
-        BUSY_END(me)
-        ran++;
-    }
+    
+    if (n - 1 >= num_workers_) cv_work_.notify_all();
+    else for (int i = 0; i < n - 1; i++) cv_work_.notify_one();
 #endif
-    if (ran > 0) num_done_.fetch_add(ran, std::memory_order_acq_rel);
 
-    // Everything claimed; wait (asleep) for tasks still running on workers.
-    if (num_done_.load(std::memory_order_acquire) == n) return;
+    int ran = runShare(num_workers_, runnable, n, g);   
+    if (ran > 0) num_done_.fetch_add(ran);
+
+    if (num_done_.load() == n) return;
     std::unique_lock<std::mutex> lk(mtx_);
-    cv_done_.wait(lk, [&] { return num_done_.load(std::memory_order_acquire) == n; });
+    cv_done_.wait(lk, [&] { return num_done_.load() == n; });
 }
 
 TaskID TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
-                                                    const std::vector<TaskID>& deps) {
-
-    //
-    // TODO: CS149 students will implement this method in Part B.
-    //
-
+                                                              const std::vector<TaskID>& deps) {
+    run(runnable, num_total_tasks);  
     return 0;
 }
-
-void TaskSystemParallelThreadPoolSleeping::sync() {
-
-    //
-    // TODO: CS149 students will modify the implementation of this method in Part B.
-    //
-
-    return;
-}
+void TaskSystemParallelThreadPoolSleeping::sync() {}
