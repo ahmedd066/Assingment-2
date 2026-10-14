@@ -6,6 +6,9 @@
 #include <thread>
 #include <atomic>
 #include <set>
+#include <memory>
+#include <vector>
+#include <algorithm>
 
 #include "CycleTimer.h"
 #include "itasksys.h"
@@ -251,7 +254,7 @@ class MathOperationsInTightForLoopTask: public IRunnable {
         int array_size_;
         MathOperationsInTightForLoopTask(int array_size, float* output) {
             array_size_ = array_size;
-            output_ = output; 
+            output_ = output;
         }
         ~MathOperationsInTightForLoopTask() {}
 
@@ -311,7 +314,7 @@ class ReduceTask: public IRunnable {
 };
 
 /*
- * Each task computes a number of rows of the output Mandelbrot image.  
+ * Each task computes a number of rows of the output Mandelbrot image.
  * These rows either form a contiguous chunk of the image (if
  * interleave is false) or are interleaved throughout the image.
  */
@@ -329,7 +332,7 @@ class MandelbrotTask: public IRunnable {
         MandelArgs *args_;
 		int interleave_;
 
-        MandelbrotTask(MandelArgs *args, int interleave) 
+        MandelbrotTask(MandelArgs *args, int interleave)
           : args_(args), interleave_(interleave) {}
         ~MandelbrotTask() {}
 
@@ -396,7 +399,7 @@ class MandelbrotTask: public IRunnable {
                 }
             }
         }
-    
+
         void runTask(int task_id, int num_total_tasks) {
             int rowsPerTask = args_->height / num_total_tasks;
 
@@ -488,7 +491,7 @@ class StrictDependencyTask: public IRunnable {
         ~StrictDependencyTask() {}
 };
 
-/* 
+/*
  * ==================================================================
  *   Begin test definitions
  * ==================================================================
@@ -588,7 +591,7 @@ TestResults pingPongTest(ITaskSystem* t, bool equal_work, bool do_async,
                          int num_elements, int base_iters) {
 
     int num_tasks = 64;
-    int num_bulk_task_launches = 400;   
+    int num_bulk_task_launches = 400;
 
     int* input = new int[num_elements];
     int* output = new int[num_elements];
@@ -638,7 +641,7 @@ TestResults pingPongTest(ITaskSystem* t, bool equal_work, bool do_async,
     results.passed = true;
 
     // Number of ping-pongs determines which buffer to look at for the results
-    int* buffer = (num_bulk_task_launches % 2 == 1) ? output : input; 
+    int* buffer = (num_bulk_task_launches % 2 == 1) ? output : input;
 
     for (int i=0; i<num_elements; i++) {
         int value = i;
@@ -661,7 +664,7 @@ TestResults pingPongTest(ITaskSystem* t, bool equal_work, bool do_async,
     delete [] output;
     for (int i=0; i<num_bulk_task_launches; i++)
         delete runnables[i];
-    
+
     return results;
 }
 
@@ -748,7 +751,7 @@ TestResults recursiveFibonacciTestBase(ITaskSystem* t, bool do_async) {
     }
     double end_time = CycleTimer::currentSeconds();
 
-    // Validate correctness 
+    // Validate correctness
     TestResults result;
     result.passed = true;
     for (int i = 0; i < num_tasks; i++) {
@@ -1180,7 +1183,7 @@ TestResults spinBetweenRunCallsAsyncTest(ITaskSystem *t) {
 TestResults mandelbrotChunkedTestBase(ITaskSystem* t, bool do_async) {
 
     int num_tasks = 128;
-    
+
     MandelbrotTask::MandelArgs ma;
     ma.x0 = -2;
     ma.x1 = 1;
@@ -1223,7 +1226,7 @@ TestResults mandelbrotChunkedTestBase(ITaskSystem* t, bool do_async) {
             result.passed = false;
         }
     }
-    
+
     result.time = end_time - start_time;
 
     delete [] golden;
@@ -1255,7 +1258,7 @@ TestResults simpleRunDepsTest(ITaskSystem *t) {
     std::vector<TaskID> b_deps;
     std::vector<TaskID> c_deps;
 
-    
+
     double start_time = CycleTimer::currentSeconds();
     auto a_taskid = t->runAsyncWithDeps(a, 10, a_deps);
 
@@ -1319,7 +1322,7 @@ TestResults strictDiamondDepsTest(ITaskSystem *t) {
 
     t->sync();
     double end_time = CycleTimer::currentSeconds();
-    
+
     TestResults result;
     result.passed = done[3];
     result.time = end_time - start_time;
@@ -1385,7 +1388,7 @@ TestResults strictGraphDepsTestBase(ITaskSystem*t, int n, int m, unsigned int se
     }
     t->sync();
     double end_time = CycleTimer::currentSeconds();
-    
+
     TestResults result;
     result.passed = done[n-1];
     result.time = end_time - start_time;
@@ -1403,3 +1406,164 @@ TestResults strictGraphDepsMedium(ITaskSystem* t) {
 TestResults strictGraphDepsLarge(ITaskSystem* t) {
     return strictGraphDepsTestBase(t,1000,20000,0);
 }
+/*
+ * ==================================================================
+ *   C1: edge-case correctness (custom_edge_cases / _async)
+ * ==================================================================
+ */
+struct EdgeLaunch {
+    int n;
+    int spin;
+    std::unique_ptr<std::atomic<int>[]>  hits;
+    std::unique_ptr<std::atomic<long>[]> start, finish;
+    std::atomic<int> bad;
+    std::vector<int> deps;
+
+    EdgeLaunch(int n_, int spin_) : n(n_), spin(spin_), bad(0) {
+        hits.reset(new std::atomic<int>[n]);
+        start.reset(new std::atomic<long>[n]);
+        finish.reset(new std::atomic<long>[n]);
+        for (int i = 0; i < n; i++) { hits[i] = 0; start[i] = 0; finish[i] = 0; }
+    }
+};
+
+class EdgeTask : public IRunnable {
+public:
+    EdgeLaunch* L;
+    std::atomic<long>* clock;
+    EdgeTask(EdgeLaunch* l, std::atomic<long>* c) : L(l), clock(c) {}
+    ~EdgeTask() {}
+    void runTask(int task_id, int num_total_tasks) {
+        if (num_total_tasks != L->n || task_id < 0 || task_id >= L->n) {
+            L->bad.fetch_add(1);
+            return;
+        }
+        L->start[task_id].store(clock->fetch_add(1) + 1);
+        L->hits[task_id].fetch_add(1);
+        volatile int sink = 0;
+        int iters = L->spin + (task_id % 7) * (L->spin / 4);
+        for (int i = 0; i < iters; i++) sink += i;
+        L->finish[task_id].store(clock->fetch_add(1) + 1);
+    }
+};
+
+TestResults edgeCaseTest(ITaskSystem* t, bool do_async) {
+    TestResults results;
+    results.passed = true;
+
+    std::vector<std::unique_ptr<EdgeLaunch>> launches;
+    std::vector<std::unique_ptr<EdgeTask>>   tasks;
+    std::vector<TaskID> ids;
+    std::atomic<long> clock(0);
+
+    const int SPIN_SMALL = 1800;   // tune so serial time is 0.1s .. 2s
+    const int SPIN_BIG   = 1800;
+    const int BIG_N      = 100000;
+    const int N_LAUNCHES = 1200;
+
+    auto launch = [&](int n, int spin, const std::vector<int>& depIdx) -> int {
+        launches.emplace_back(new EdgeLaunch(n, spin));
+        EdgeLaunch* L = launches.back().get();
+        L->deps = depIdx;
+        tasks.emplace_back(new EdgeTask(L, &clock));
+        if (do_async) {
+            std::vector<TaskID> d;
+            for (int i : depIdx) d.push_back(ids[i]);
+            ids.push_back(t->runAsyncWithDeps(tasks.back().get(), n, d));
+        } else {
+            t->run(tasks.back().get(), n);
+            ids.push_back(-1);
+        }
+        return (int)launches.size() - 1;
+    };
+    auto syncAll = [&]() { if (do_async) t->sync(); };
+
+    double t0 = CycleTimer::currentSeconds();
+
+    // Phase 1: tiny launches
+    launch(1, SPIN_SMALL, {});
+    launch(2, SPIN_SMALL, {});
+    launch(3, SPIN_SMALL, {});
+    launch(7, SPIN_SMALL, {});
+    syncAll();
+
+    // Phase 2: 100,000 cheap tasks
+    int big = launch(BIG_N, SPIN_BIG, {});
+    if (do_async) launch(5, SPIN_SMALL, {big});
+
+    if (do_async) {
+        // Phase 3: async-only corner cases
+        t->sync();
+        int done = launch(16, SPIN_SMALL, {});
+        t->sync();
+        launch(16, SPIN_SMALL, {done});      // dep on already-finished launch
+        int a = launch(8, SPIN_SMALL, {});
+        launch(8, SPIN_SMALL, {a, a, a});    // duplicate deps
+        t->sync();
+        t->sync();                           // sync twice
+        t->sync();                           // sync with nothing outstanding
+    }
+    syncAll();
+
+    // Phase 4: >= 1000 back-to-back launches of varying size
+    unsigned rng = 12345u;
+    auto next = [&]() { rng = rng * 1664525u + 1013904223u; return rng >> 8; };
+    for (int i = 0; i < N_LAUNCHES; i++) {
+        int n = 1 + (int)(next() % 200);
+        if (i % 50 == 0) n = 1;
+        if (i % 37 == 0) n = 2 + (int)(next() % 3);
+        std::vector<int> d;
+        if (do_async) {
+            int have = (int)launches.size();
+            int k = (int)(next() % 4);
+            for (int j = 0; j < k; j++) {
+                int back = 1 + (int)(next() % 8);
+                if (have - back >= 0) d.push_back(have - back);
+            }
+            if (i % 250 == 249) t->sync();
+        }
+        launch(n, SPIN_SMALL, d);
+    }
+    syncAll();
+
+    double t1 = CycleTimer::currentSeconds();
+    results.time = t1 - t0;
+
+    // ---------- verification ----------
+    int nbad = 0;
+    std::vector<long> minStart(launches.size()), maxFinish(launches.size());
+    for (size_t i = 0; i < launches.size(); i++) {
+        EdgeLaunch* L = launches[i].get();
+        if (L->bad.load() != 0) { nbad++; printf("launch %zu: bad n/task_id\n", i); }
+        long mn = 1L << 60, mx = 0;
+        for (int k = 0; k < L->n; k++) {
+            if (L->hits[k].load() != 1) {
+                if (nbad < 10) printf("launch %zu task %d ran %d times\n", i, k, L->hits[k].load());
+                nbad++;
+            }
+            mn = std::min(mn, L->start[k].load());
+            mx = std::max(mx, L->finish[k].load());
+        }
+        minStart[i] = mn; maxFinish[i] = mx;
+    }
+    for (size_t i = 0; i < launches.size(); i++) {
+        for (int d : launches[i]->deps) {
+            if (minStart[i] <= maxFinish[d]) {
+                if (nbad < 10) printf("ORDER VIOLATION: launch %zu started before dep %d finished\n", i, d);
+                nbad++;
+            }
+        }
+    }
+    if (!do_async) {
+        for (size_t i = 1; i < launches.size(); i++)
+            if (minStart[i] <= maxFinish[i - 1]) {
+                nbad++;
+                if (nbad < 10) printf("run() returned early at launch %zu\n", i);
+            }
+    }
+    results.passed = (nbad == 0);
+    return results;
+}
+
+TestResults customEdgeCases(ITaskSystem* t)      { return edgeCaseTest(t, false); }
+TestResults customEdgeCasesAsync(ITaskSystem* t) { return edgeCaseTest(t, true);  }

@@ -83,6 +83,8 @@ int main(int argc, char** argv)
         strictGraphDepsSmall,
         strictGraphDepsMedium,
         strictGraphDepsLarge,
+        customEdgeCases,
+        customEdgeCasesAsync,
     };
 
     std::string test_names[n_tests] = {
@@ -115,8 +117,10 @@ int main(int argc, char** argv)
         "strict_graph_deps_small_async",
         "strict_graph_deps_med_async",
         "strict_graph_deps_large_async",
+        "custom_edge_cases",
+        "custom_edge_cases_async",
     };
- 
+
     // Parse commandline options
     int opt;
     static struct option long_options[] = {
