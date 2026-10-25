@@ -115,7 +115,7 @@ void TaskSystemParallelThreadPoolSleeping::completeLaunch(Launch* l) {
     }
     if (pushed > 0) {
         if (pushed == 1) work_cv_.notify_one(); else work_cv_.notify_all();
-        done_cv_.notify_all();  
+        done_cv_.notify_all();
     } else if (all_done) {
         done_cv_.notify_all();
     }
@@ -149,7 +149,7 @@ void TaskSystemParallelThreadPoolSleeping::workerLoop() {
         {
             std::unique_lock<std::mutex> lock(mutex_);
             work_cv_.wait(lock, [this]() { return stop_ || !ready_.empty(); });
-            if (ready_.empty()) return; 
+            if (ready_.empty()) return;
             l = ready_.front();
         }
         runLaunch(l);
@@ -169,9 +169,9 @@ TaskID TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps(
 
         for (size_t i = 0; i < deps.size(); ++i) {
             TaskID d = deps[i];
-            if (d < 0 || d >= id) continue;         
+            if (d < 0 || d >= id) continue;
             Launch* parent = launches_[d].get();
-            if (parent->done) continue;            
+            if (parent->done) continue;
             if (!parent->dependents.empty() && parent->dependents.back() == launch) continue;
             ++launch->pending_deps;
             parent->dependents.push_back(launch);
@@ -206,6 +206,6 @@ void TaskSystemParallelThreadPoolSleeping::sync() {
             if (outstanding_ == 0) return;
             l = ready_.front();
         }
-        runLaunch(l); 
+        runLaunch(l);
     }
 }
