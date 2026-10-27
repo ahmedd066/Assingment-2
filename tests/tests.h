@@ -1567,3 +1567,278 @@ TestResults edgeCaseTest(ITaskSystem* t, bool do_async) {
 
 TestResults customEdgeCases(ITaskSystem* t)      { return edgeCaseTest(t, false); }
 TestResults customEdgeCasesAsync(ITaskSystem* t) { return edgeCaseTest(t, true);  }
+
+/*
+ * ==================================================================
+ *   C2: skewed / clustered task costs (custom_skewed_cost)
+ * ==================================================================
+ *
+ * Each task's "work" is N applications of a Murmur3-style 64-bit mix
+ * function to a seed. This is a real, verifiable computation: the
+ * checker recomputes the exact same number of mix iterations for each
+ * task_id and compares against the output the task wrote. The number
+ * of iterations (the cost) depends on task_id according to one of two
+ * patterns:
+ *
+ *   PATTERN_CLUSTERED : a single contiguous run covering ~5% of the
+ *                        task_ids (centred in the array) costs
+ *                        SKEW_FACTOR times more than the rest.
+ *                        -> breaks contiguous-block static assignment
+ *                           (one thread's block swallows the whole run)
+ *                        -> interleaved (task_id % P) assignment is fine,
+ *                           because the cluster is spread across threads.
+ *
+ *   PATTERN_PERIODIC  : every STRIDE-th task_id (0, STRIDE, 2*STRIDE,...)
+ *                        costs SKEW_FACTOR times more; expensive tasks
+ *                        are spread over the whole range, not clustered.
+ *                        -> contiguous-block assignment is roughly fine
+ *                           (each block gets about the same number of
+ *                           periodic hits).
+ *                        -> interleaved assignment is bad whenever P
+ *                           divides STRIDE (or STRIDE divides P): every
+ *                           expensive task_id then maps to the SAME
+ *                           thread (id % P is constant for id a multiple
+ *                           of STRIDE when P | STRIDE).
+ *
+ * Only dynamic (atomic-counter) assignment is robust to both, because it
+ * does not care which ids are adjacent or congruent mod P.
+ *
+ * TUNING: BASE_ITERS controls the Serial runtime. Run
+ *   ./runtasks -n 1 custom_skewed_cost
+ * first and scale BASE_ITERS up/down so the [Serial] line is between
+ * 100 and 2000 ms on your machine, then rebuild.
+ */
+
+static inline unsigned long long mix64(unsigned long long x) {
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    return x;
+}
+
+enum SkewPattern { PATTERN_CLUSTERED, PATTERN_PERIODIC };
+
+// How many mix() iterations task_id gets under the chosen pattern.
+static inline int skewIters(int task_id, int n, SkewPattern pattern,
+                             int base_iters, int skew_factor, int stride) {
+    bool expensive;
+    if (pattern == PATTERN_CLUSTERED) {
+        int lo = (int)(n * 0.475);
+        int hi = (int)(n * 0.525);          // contiguous ~5% of ids
+        expensive = (task_id >= lo && task_id < hi);
+    } else {
+        expensive = (task_id % stride == 0);
+    }
+    return expensive ? base_iters * skew_factor : base_iters;
+}
+
+class SkewedCostTask : public IRunnable {
+public:
+    unsigned long long* output_;
+    int n_;
+    SkewPattern pattern_;
+    int base_iters_, skew_factor_, stride_;
+
+    SkewedCostTask(unsigned long long* output, int n, SkewPattern pattern,
+                   int base_iters, int skew_factor, int stride)
+        : output_(output), n_(n), pattern_(pattern),
+          base_iters_(base_iters), skew_factor_(skew_factor), stride_(stride) {}
+    ~SkewedCostTask() {}
+
+    void runTask(int task_id, int num_total_tasks) {
+        int iters = skewIters(task_id, n_, pattern_, base_iters_, skew_factor_, stride_);
+        unsigned long long x = (unsigned long long)(task_id * 2654435761u + 1u);
+        for (int i = 0; i < iters; i++) x = mix64(x);
+        output_[task_id] = x;
+    }
+};
+
+TestResults skewedCostTestBase(ITaskSystem* t, SkewPattern pattern) {
+    const int N            = 2048;   // >= 256 required
+    const int BASE_ITERS   = 6000;   // TUNE: see comment block above
+    const int SKEW_FACTOR  = 50;     // "50x more" per the assignment
+    const int STRIDE       = 8;      // used only by PATTERN_PERIODIC
+
+    unsigned long long* output = new unsigned long long[N];
+    for (int i = 0; i < N; i++) output[i] = 0xDEADBEEFULL;  // poison
+
+    SkewedCostTask task(output, N, pattern, BASE_ITERS, SKEW_FACTOR, STRIDE);
+
+    double t0 = CycleTimer::currentSeconds();
+    t->run(&task, N);
+    double t1 = CycleTimer::currentSeconds();
+
+    TestResults results;
+    results.passed = true;
+    int nbad = 0;
+    for (int i = 0; i < N; i++) {
+        int iters = skewIters(i, N, pattern, BASE_ITERS, SKEW_FACTOR, STRIDE);
+        unsigned long long x = (unsigned long long)(i * 2654435761u + 1u);
+        for (int k = 0; k < iters; k++) x = mix64(x);
+        if (output[i] != x) {
+            if (nbad < 10) printf("skewed_cost: task %d mismatch\n", i);
+            nbad++;
+        }
+    }
+    results.passed = (nbad == 0);
+    results.time = t1 - t0;
+
+    delete[] output;
+    return results;
+}
+
+TestResults customSkewedCost(ITaskSystem* t) {
+    return skewedCostTestBase(t, PATTERN_CLUSTERED);
+}
+// Second cost pattern (not a separately-graded name, but required by the
+// spec: "add a second cost pattern for which interleaved assignment is
+// also badly imbalanced"). Registered so it can be run and reported on.
+TestResults customSkewedCostPeriodic(ITaskSystem* t) {
+    return skewedCostTestBase(t, PATTERN_PERIODIC);
+}
+
+/*
+ * ==================================================================
+ *   C3: independent parallel chains (custom_parallel_chains[_async])
+ * ==================================================================
+ *
+ * K independent chains, each M launches long, 2 tasks per launch.
+ * Launch j of chain c depends only on launch j-1 of the SAME chain
+ * (so the K chains are independent of each other and may run
+ * concurrently). A final "join" launch depends on the last launch of
+ * every chain and combines their results.
+ *
+ * Per-launch work: both tasks of a launch atomically fold a
+ * deterministic value into that chain's running accumulator, so the
+ * final per-chain value is independent of which of the two tasks (or
+ * which chain) runs first -- only the dependency ORDER between
+ * launches within a chain matters, and that is exactly what
+ * runAsyncWithDeps() must guarantee.
+ *
+ * The sync version (custom_parallel_chains) performs the identical
+ * computation with run() calls issued chain-by-chain, in order -- no
+ * overlap between chains is possible, which is the baseline the async
+ * version is compared against.
+ */
+
+// TUNING: run ./runtasks -n 1 custom_parallel_chains first and scale this
+// (and/or M below) so [Serial] lands between 100 and 2000 ms.
+static const int CHAIN_TASK_ITERS = 150000;
+
+class ChainLinkTask : public IRunnable {
+public:
+    std::atomic<unsigned long long>* acc_;   // this chain's accumulator
+    int chain_, launch_idx_;
+
+    ChainLinkTask(std::atomic<unsigned long long>* acc, int chain, int launch_idx)
+        : acc_(acc), chain_(chain), launch_idx_(launch_idx) {}
+    ~ChainLinkTask() {}
+
+    void runTask(int task_id, int num_total_tasks) {
+        unsigned long long seed = (unsigned long long)chain_ * 1000003ULL
+                                 + (unsigned long long)launch_idx_ * 97ULL
+                                 + (unsigned long long)task_id + 1ULL;
+        unsigned long long v = mix64(seed);
+        // Real per-task work. CHAIN_TASK_ITERS is tuned (see note at the
+        // top of this section) so the whole test's Serial time lands in
+        // the 0.1s-2s window the assignment requires.
+        for (int i = 0; i < CHAIN_TASK_ITERS; i++) v = mix64(v);
+        acc_->fetch_add(v, std::memory_order_relaxed);
+    }
+};
+
+class JoinTask : public IRunnable {
+public:
+    std::atomic<unsigned long long>* chain_accs_;
+    int K_;
+    unsigned long long* result_;
+    JoinTask(std::atomic<unsigned long long>* chain_accs, int K, unsigned long long* result)
+        : chain_accs_(chain_accs), K_(K), result_(result) {}
+    ~JoinTask() {}
+    void runTask(int task_id, int num_total_tasks) {
+        unsigned long long s = 0;
+        for (int c = 0; c < K_; c++) s += chain_accs_[c].load(std::memory_order_relaxed);
+        *result_ = s;
+    }
+};
+
+TestResults parallelChainsTestBase(ITaskSystem* t, bool do_async, int K, int M) {
+    std::vector<std::atomic<unsigned long long> > chain_acc(K);
+    for (int c = 0; c < K; c++) chain_acc[c].store(0);
+
+    std::vector<std::unique_ptr<ChainLinkTask> > tasks;
+    tasks.reserve((size_t)K * M);
+    unsigned long long join_result = 0;
+
+    double t0 = CycleTimer::currentSeconds();
+    if (do_async) {
+        std::vector<TaskID> last(K, -1);
+        for (int j = 0; j < M; j++) {
+            for (int c = 0; c < K; c++) {
+                tasks.emplace_back(new ChainLinkTask(&chain_acc[c], c, j));
+                std::vector<TaskID> deps;
+                if (last[c] != -1) deps.push_back(last[c]);
+                last[c] = t->runAsyncWithDeps(tasks.back().get(), 2, deps);
+            }
+        }
+        std::vector<TaskID> join_deps(last.begin(), last.end());
+        JoinTask join(chain_acc.data(), K, &join_result);
+        t->runAsyncWithDeps(&join, 1, join_deps);
+        t->sync();
+    } else {
+        for (int c = 0; c < K; c++) {
+            for (int j = 0; j < M; j++) {
+                tasks.emplace_back(new ChainLinkTask(&chain_acc[c], c, j));
+                t->run(tasks.back().get(), 2);
+            }
+        }
+        JoinTask join(chain_acc.data(), K, &join_result);
+        t->run(&join, 1);
+    }
+    double t1 = CycleTimer::currentSeconds();
+
+    // Independent (closed-form) expected value: replicate the exact same
+    // per-task computation, summed in the same order semantics (sum is
+    // commutative/associative so launch interleaving cannot change it).
+    unsigned long long expected = 0;
+    for (int c = 0; c < K; c++) {
+        for (int j = 0; j < M; j++) {
+            for (int task_id = 0; task_id < 2; task_id++) {
+                unsigned long long seed = (unsigned long long)c * 1000003ULL
+                                         + (unsigned long long)j * 97ULL
+                                         + (unsigned long long)task_id + 1ULL;
+                unsigned long long v = mix64(seed);
+                for (int i = 0; i < CHAIN_TASK_ITERS; i++) v = mix64(v);
+                expected += v;
+            }
+        }
+    }
+
+    TestResults results;
+    results.passed = (join_result == expected);
+    if (!results.passed)
+        printf("parallel_chains: got %llu expected %llu\n",
+               (unsigned long long)join_result, (unsigned long long)expected);
+    results.time = t1 - t0;
+    return results;
+}
+
+// Default K/M for the two REQUIRED registered names. K=8, 2 tasks/launch
+// -> 16 ready tasks once all chains are past launch 0, comfortably above a
+// 12-thread machine; a single chain (2 tasks) cannot fill it alone.
+TestResults customParallelChains(ITaskSystem* t) {
+    return parallelChainsTestBase(t, false, 8, 60);
+}
+TestResults customParallelChainsAsync(ITaskSystem* t) {
+    return parallelChainsTestBase(t, true, 8, 60);
+}
+// K sweep for the report's work-span table (same M, K crosses P/2).
+TestResults customParallelChainsAsyncK1(ITaskSystem* t) {
+    return parallelChainsTestBase(t, true, 1, 60);
+}
+TestResults customParallelChainsAsyncK4(ITaskSystem* t) {
+    return parallelChainsTestBase(t, true, 4, 60);
+}
+TestResults customParallelChainsAsyncK16(ITaskSystem* t) {
+    return parallelChainsTestBase(t, true, 16, 60);
+}
