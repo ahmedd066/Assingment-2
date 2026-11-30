@@ -1,342 +1,263 @@
+# Assignment 2: Building A Task Execution Library from the Ground Up
 
-# Assignment 2: Building A Task Execution Library from the Ground Up #
+A C++ task execution library that runs application-provided tasks efficiently on a multi-core CPU using a thread pool, synchronization primitives (mutexes and condition variables), and a dependency-aware task scheduler for task graphs.
 
-**Due Thurs Oct 16, 11:59pm**
+## Repository Structure
 
-**100 points total**
+```
+Assingment-2/
+├── README.md                      # This file
+├── common/
+│   ├── ppm.cpp                    # PPM image writer (Mandelbrot output)
+│   └── CycleTimer.h               # Monotonic wall-clock timer utility
+├── figs/                          # Diagram assets (task graph, AWS setup screenshots)
+├── part_a/                        # Part A: Synchronous bulk task launch
+│   ├── Makefile                   # Builds part_a/runtasks
+│   ├── itasksys.h                 # IRunnable / ITaskSystem interface
+│   ├── tasksys.h                  # TaskSystem class declarations (Part A)
+│   ├── tasksys.cpp                # TaskSystem implementations (Part A)
+│   ├── bench.cpp                  # Benchmark helper
+│   ├── runtasks*                  # Reference binaries (do not modify Makefile)
+│   ├── part_a_harness.txt         # Reference performance results
+│   └── benchmark.txt
+├── part_b/                        # Part B: Task graphs (async + dependencies)
+│   ├── Makefile                   # Builds part_b/runtasks
+│   ├── itasksys.h                 # IRunnable / ITaskSystem interface
+│   ├── tasksys.h                  # TaskSystem class declarations (Part B)
+│   ├── tasksys.cpp                # TaskSystem implementations (Part B)
+│   ├── runtasks*                  # Reference binaries (do not modify Makefile)
+│   └── part_b_harness.txt         # Reference performance results
+├── part_b_mutant/                 # Mutant variant of Part B (extra reference)
+├── tests/
+│   ├── main.cpp                   # Test harness main (38 tests, 4 task system impls)
+│   ├── main_ref.cpp               # Reference main
+│   ├── tests.h                    # All test definitions (TestResults, task classes)
+│   ├── run_test_harness.py        # Python grading harness
+│   └── README.md                  # Per-test workload descriptions
+└── tutorial/
+    ├── tutorial.cpp               # C++ sync primitives examples (threads, mutex, CV)
+    ├── Makefile                   # Builds tutorial example
+    └── README.md                  # Synchronization primer
+```
 
-## Overview ##
+## Overview
 
-Everyone likes to complete tasks quickly, and in this assignment we are asking you to do just that! You will implement a C++ library that executes tasks provided by an application as efficiently as possible on a multi-core CPU.
+You implement a C++ library that executes tasks provided by an application as efficiently as possible on a multi-core CPU. The work is split into two parts:
 
-In the first part of the assignment, you will implement a version of the task execution library that supports bulk (data-parallel) launch of many instances of the same task. This functionality is similar to the [ISPC task launch behavior](http://ispc.github.io/ispc.html#task-parallelism-launch-and-sync-statements) you used to parallelize code across cores in Assignment 1.
+**Part A — Synchronous Bulk Task Launch**
+Implement `run(runnable, num_total_tasks)`, which launches `num_total_tasks` instances of a task and returns only when all tasks complete (synchronous w.r.t. the caller). Implementations live in `part_a/`:
+* `TaskSystemSerial` — serial baseline (provided)
+* `TaskSystemParallelSpawn` — spawn/join threads per launch
+* `TaskSystemParallelThreadPoolSpinning` — thread pool with spinning workers
+* `TaskSystemParallelThreadPoolSleeping` — thread pool with sleeping workers (condition variables)
 
-In the second part of the assignment, you will extend your task runtime system to execute more complex _task graphs_, where the execution of tasks may depend on the results produced by other tasks. These dependencies constrain which tasks can be safely run in parallel by your task scheduling system.  Scheduling execution of data-parallel task graphs on a parallel machine is a feature of many popular parallel runtime systems ranging from the popular [Thread Building Blocks](https://github.com/intel/tbb) library, to [Apache Spark](https://spark.apache.org/), to modern deep learning frameworks such as [PyTorch](https://pytorch.org/) and [TensorFlow](https://www.tensorflow.org/).
+**Part B — Task Graphs (Async Launch with Dependencies)**
+Extend the sleeping thread pool to support `runAsyncWithDeps(runnable, num_total_tasks, deps)` and `sync()`. Tasks launch asynchronously; `sync()` blocks until all prior launches complete. Dependencies form a directed acyclic graph (DAG) of bulk task launches. Implementations live in `part_b/`:
+* `TaskSystemSerial`, `TaskSystemParallelSpawn`, `TaskSystemParallelThreadPoolSpinning` — trivial/delegating stubs
+* `TaskSystemParallelThreadPoolSleeping` — full async + dependency-ready-queue scheduler (required)
 
-This assignment will require you to:
+## Environment Setup
 
-* Manage task execution using a thread pool
-* Orchestrate worker thread execution using synchronization primitives such as mutexes and condition variables
-* Implement a task scheduler that reflects dependencies defined by a task graph
-* Understand workload characteristics to make efficient task scheduling decisions
+Grading is performed on an Amazon AWS `c7g.4xlarge` instance (ARM). Ensure your code compiles and runs correctly on that VM. Setup instructions for the VM are provided by the course staff (cloud_readme.md in the starter repo).
 
-We recommend reviewing our [C++ synchronization tutorial](tutorial/README.md) for more information on the synchronization primitives in the C++ standard library. Additionally, it may be helpful to look over the [test case descriptions](tests/) to understand the types of workloads your library will support.
+**Important:** Do NOT modify the provided `Makefile` in `part_a/` or `part_b/`. Doing so may break the grading script.
 
-### Wait, I Think I've Done This Before? ###
+Starter code: https://github.com/stanford-cs149/asst2
 
-You may have already created thread pools and task execution libraries in classes such as CS107 or CS111.
-However, the current assignment is a unique opportunity to better understand these systems.
-You will implement multiple task execution libraries, some without thread pools and some with different types of thread pools.
-By implementing multiple task scheduling strategies and comparing their performance on difference workloads, you will better understand the implications of key design choices when creating a parallel system.
+## Prerequisites
 
-## Environment Setup ##
+* GNU Make
+* `g++` with C++11 support (`-std=c++11`)
+* pthreads (`-lpthread`)
+* math library (`-lm`)
+* Python 3 (for `tests/run_test_harness.py`)
 
-**We will be grading this assignment on an Amazon AWS `c7g.4xlarge` instance - we provide instructions for setting up your VM [here](https://github.com/stanford-cs149/asst2/blob/master/cloud_readme.md). Please ensure your code works on this VM as we will be using this for performance testing and grading.**
+## Build
 
-The assignment starter code is available on [Github](https://github.com/stanford-cs149/asst2). Please download the Assignment 2 starter code at:
-
-    https://github.com/stanford-cs149/asst2/archive/refs/heads/master.zip
-
-**IMPORTANT:** DO NOT modify the provided `Makefile`. Doing so may break our grading script.
-
-## Part A: Synchronous Bulk Task Launch
-
-In Assignment 1, you used ISPC's task launch primitive to launch N instances of an ISPC task (`launch[N] myISPCFunction()`).  In the first part of this assignment, you will implement similar functionality in your task execution library.
-
-To get started, get acquainted with the definition of `ITaskSystem` in `itasksys.h`. This [abstract class](https://www.tutorialspoint.com/cplusplus/cpp_interfaces.htm) defines the interface to your task execution system.  The interface features a method `run()`, which has the following signature:
-
-    virtual void run(IRunnable* runnable, int num_total_tasks) = 0;
-
-`run()` executes `num_total_tasks` instances of the specified task.  Since this single function call results in the execution of many tasks, we refer to each call to `run()` as a _bulk task launch_.
-
-The starter code in `tasksys.cpp` contains a correct, but serial, implementation of `TaskSystemSerial::run()` which serves as an example of how the task system uses the `IRunnable` interface to execute a bulk task launch. (The definition of `IRunnable` is in `itasksys.h`) Notice how in each call to `IRunnable::runTask()` the task system provides the task a current task identifier (an integer between 0 and `num_total_tasks`), as well as the total number of tasks in the bulk task launch.  The task's implementation will use these parameters to determine what work the task should do.
-
-One important detail of `run()` is that it must execute tasks synchronously with respect to the calling thread.  In other words, when the call to `run()` returns, the application is guaranteed that the task system has completed execution of ****all tasks**** in the bulk task launch.  The serial implementation of `run()` provided in the starter code executes all tasks on the calling thread and thus meets this requirement.
-
-### Running Tests ###
-
-The starter code contains a suite of test applications that use your task system. For a description of the test harness tests, see `tests/README.md`, and for the test definitions themselves, see `tests/tests.h`. To run a test, use the `runtasks` script. For example, to run the test called `mandelbrot_chunked`, which computes an image of a Mandelbrot fractal using a bulk launch of tasks that each process a continuous chunk of the image, type:
+From either `part_a/` or `part_b/`:
 
 ```bash
+make
+```
+
+This compiles `tests/main.cpp` together with your `tasksys.cpp` and `common/ppm.cpp` into the `runtasks` executable in that directory.
+
+Clean build artifacts:
+
+```bash
+make clean
+```
+
+The Makefile must not be modified.
+
+## Running Tests
+
+### Single test
+
+```bash
+cd part_a          # or part_b
 ./runtasks -n 16 mandelbrot_chunked
 ```
 
+Options:
+* `-n <INT>` — max number of worker threads (default 8). Use 16 on the AWS `c7g.4xlarge` instance (16 execution contexts).
+* `-i <INT>` — number of timing iterations; the minimum runtime is reported (default 3).
+* `<testname>` — one of the tests listed by `-h`.
 
-The different tests have different performance characteristics -- some do little work per task, others perform significant amounts of processing.  Some tests create large numbers of tasks per launch, others very few.  Sometimes the tasks in a launch all have similar compute cost.  In others, the cost of tasks in a single bulk launch is variable. We have described most of the tests in `tests/README.md`, but we encourage you to inspect the code in `tests/tests.h` to understand the behavior of all tests in more detail.
-
-> [!TIP]
-> One test that may be helpful to debug correctness while implementing your solution is `simple_test_sync`, which is a very small test that should not be used to measure performance but is small enough to be debuggable with print statements or debugger. See function `simpleTest` in `tests/tests.h`.
-
-
-We encourage you to create your own tests. Take a look at the existing tests in `tests/tests.h` for inspiration. We have also included a skeleton test composed of `class YourTask` and function `yourTest()` for you to build on if you so choose. For the tests you do create, make sure to add them to the list of tests and test names in `tests/main.cpp`, and adjust the variable `n_tests` accordingly. Please note that while you will be able to run your own tests with your solution, you will not be able to compile the reference solution to run your tests.
-
-The `-n` command-line option specifies the maximum number of threads the task system implementation can use.  In the example above, we chose `-n 16` because the CPU in the AWS instance features sixteen execution contexts.  The full list of tests available to run is available via command line help  (`-h` command line option).
-
-The `-i` command-line options specifies the number of times to run the tests during performance measurement. To get an accurate measure of performance, `./runtasks` runs the test multiple times and records the _minimum_ runtime of several runs; In general, the default value is sufficient---Larger values might yield more accurate measurements, at the cost of greater test runtime.
-
-In addition, we also provide you the test harness that we will use for grading performance:
+List all tests:
 
 ```bash
->>> python3 ../tests/run_test_harness.py
+./runtasks -h
 ```
 
-The harness has the following command line arguments,
+### Debugging
+
+For correctness debugging, use `simple_test_sync` (Part A) or `simple_test_async` (Part B). They are small enough to step through with print statements or a debugger.
+
+### Full grading harness
 
 ```bash
->>> python3 run_test_harness.py -h
-usage: run_test_harness.py [-h] [-n NUM_THREADS]
-                           [-t TEST_NAMES [TEST_NAMES ...]] [-a]
-
-Run task system performance tests
-
-optional arguments:
-  -h, --help            show this help message and exit
-  -n NUM_THREADS, --num_threads NUM_THREADS
-                        Max number of threads that the task system can use. (16
-                        by default)
-  -t TEST_NAMES [TEST_NAMES ...], --test_names TEST_NAMES [TEST_NAMES ...]
-                        List of tests to run
-  -a, --run_async       Run async tests
+python3 ../tests/run_test_harness.py
 ```
 
-It produces a detailed performance report that looks like this:
+Options:
+* `-n NUM_THREADS` — max threads (default 16)
+* `-t TEST_NAMES [...]` — subset of tests to run
+* `-a` — run async (Part B) tests
+
+Example:
 
 ```bash
->>> python3 ../tests/run_test_harness.py -t super_light super_super_light
-python3 ../tests/run_test_harness.py -t super_light super_super_light
-================================================================================
-Running task system grading harness... (2 total tests)
-  - Detected CPU with 16 execution contexts
-  - Task system configured to use at most 16 threads
-================================================================================
-================================================================================
-Executing test: super_super_light...
-Reference binary: ./runtasks_ref_linux
-Results for: super_super_light
-                                        STUDENT   REFERENCE   PERF?
-[Serial]                                9.053     9.022       1.00  (OK)
-[Parallel + Always Spawn]               8.982     33.953      0.26  (OK)
-[Parallel + Thread Pool + Spin]         8.942     12.095      0.74  (OK)
-[Parallel + Thread Pool + Sleep]        8.97      8.849       1.01  (OK)
-================================================================================
-Executing test: super_light...
-Reference binary: ./runtasks_ref_linux
-Results for: super_light
-                                        STUDENT   REFERENCE   PERF?
-[Serial]                                68.525    68.03       1.01  (OK)
-[Parallel + Always Spawn]               68.178    40.677      1.68  (NOT OK)
-[Parallel + Thread Pool + Spin]         67.676    25.244      2.68  (NOT OK)
-[Parallel + Thread Pool + Sleep]        68.464    20.588      3.33  (NOT OK)
-================================================================================
-Overall performance results
-[Serial]                                : All passed Perf
-[Parallel + Always Spawn]               : Perf did not pass all tests
-[Parallel + Thread Pool + Spin]         : Perf did not pass all tests
-[Parallel + Thread Pool + Sleep]        : Perf did not pass all tests
+python3 ../tests/run_test_harness.py -t super_super_light super_light
 ```
 
-In the above output `PERF` is the ratio of your implementation's runtime to the reference solution's runtime. So values less than one indicate that your task system implementation is faster than the reference implementation.
+The harness compares your implementation against the provided reference binary (`runtasks_ref_linux`) and prints a `PERF` ratio (student time / reference time). Values below 1 mean your implementation is faster than the reference.
 
-> [!TIP]
-> Mac users: While we provided reference solution binaries for both part a and part b, we will be testing your code using the linux binaries. Therefore, we recommend you check your implementation in the AWS instance before submitting. If you are using a newer Mac with an M1 chip, use the `runtasks_ref_osx_arm` binary when testing locally. Otherwise, use the `runtasks_ref_osx_x86` binary.
+## Tests
 
-> [!IMPORTANT]
-We'll be grading your solution on AWS with `runtasks_ref_linux_arm` version of the reference solution. Please make sure your solution works correctly on the AWS ARM instance.
+Test workloads are defined in `tests/tests.h`, registered in `tests/main.cpp`, and described in `tests/README.md`. There are 38 tests covering both synchronous (`run()`) and asynchronous (`runAsyncWithDeps()` + `sync()`) paths:
 
-### What You Need To Do ###
+| Test | Description |
+|------|-------------|
+| `simple_test_sync` / `simple_test_async` | Tiny correctness tests, good for debugging |
+| `ping_pong_equal` / `ping_pong_unequal` | Buffer copy with equal / unequal work per task |
+| `super_light` / `super_super_light` | Very light per-task work, many launches (thread-creation overhead sensitive) |
+| `recursive_fibonacci` | Compute-intensive recursive Fibonacci |
+| `math_operations_in_tight_for_loop` | Expensive math (exp/log/mul/add) per task |
+| `math_operations_in_tight_for_loop_fewer_tasks` | Same work, fewer, larger tasks |
+| `math_operations_in_tight_for_loop_fan_in` | Compute phase followed by a single add-reduce |
+| `math_operations_in_tight_for_loop_reduction_tree` | Binary-tree reduction of compute results |
+| `spin_between_run_calls` | Mix of light and heavy launches |
+| `mandelbrot_chunked` | Compute-intensive Mandelbrot fractal, one bulk launch of 128 chunk tasks |
+| `simple_run_deps_test` | Simple dependency chain |
+| `strict_diamond_deps_async` | Diamond-shaped dependency graph |
+| `strict_graph_deps_small/med/large` | Larger DAGs |
+| `custom_edge_cases` | Edge-case correctness |
+| `custom_skewed_cost` / `custom_skewed_cost_periodic` | Uneven task costs |
+| `custom_parallel_chains` / `custom_parallel_chains_async_k1/k4/k16` | Parallel dependency chains |
 
-Your job is to implement a task execution engine that efficiently uses your multi-core CPU. You will be graded on both the correctness of your implementation (it must run all the tasks correctly) as well as on its performance.  This should be a fun coding challenge, but it is a non-trivial piece of work. To help you stay on the right track, to complete Part A of the assignment, we will have you implement multiple versions of the task system, slowly increasing in complexity and performance of your implementation.  Your three implementations will be in the classes defined in `tasksys.cpp/.h`.
+Async tests (suffix `_async`) exercise Part B's `runAsyncWithDeps()` and `sync()`.
 
-* `TaskSystemParallelSpawn`
-* `TaskSystemParallelThreadPoolSpinning`
-* `TaskSystemParallelThreadPoolSleeping`
+## Implementation Details
 
-__Implement your part A implementation in the `part_a/` sub-directory to compare to the correct reference implementation (`part_a/runtasks_ref_*`).__
+### Interface (`itasksys.h`)
 
-_Pro tip: Notice how the instructions below take the approach of "try the simplest improvement first". Each step increases the complexity of the task execution system's implementation, but on each step along the way you should have a working (fully correct) task runtime system._
+```cpp
+typedef int TaskID;
 
-We also expect you to create at least one test, which can test either correctness or performance. See the Running Tests section above for more information.
+class IRunnable {
+public:
+    virtual ~IRunnable();
+    virtual void runTask(int task_id, int num_total_tasks) = 0;
+};
 
-#### Step 1: Move to a Parallel Task System ####
-
-__In this step please implement the class `TaskSystemParallelSpawn`.__
-
-The starter code provides you a working serial implementation of the task system in `TaskSystemSerial`.  In this step of the assignment you will extend the starter code to execute a bulk task launch in parallel.
-
-* You will need to create additional threads of control to perform the work of a bulk task launch.  Notice that `TaskSystem`'s constructor is provided a parameter `num_threads` which is the ****maximum number of worker threads**** your implementation may use to run tasks.
-
-* In the spirit of "do the simplest thing first", we recommend that you spawn worker threads at the beginning of `run()` and join these threads from the main thread before `run()` returns.  This will be a correct implementation, but it will incur significant overhead from frequent thread creation.
-
-* How will you assign tasks to your worker threads?  Should you consider static or dynamic assignment of tasks to threads?
-
-* Are there shared variables (internal state of your task execution system) that you need to protect from simultaneous access from multiple threads?
-
-#### Step 2: Avoid Frequent Thread Creation Using a Thread Pool ####
-
-__In this step please implement the class `TaskSystemParallelThreadPoolSpinning`.__
-
-Your implementation in step 1 will incur overhead due to creating threads in each call to `run()`.  This overhead is particularly noticeable when tasks are cheap to compute.  At this point, we recommend you move to a "thread pool" implementation where your task execution system creates all worker threads up front (e.g., during `TaskSystem` construction, or upon the first call to `run()`).
-
-* As a starting implementation we recommend that you design your worker threads to continuously loop, always checking if there is more work to them to perform. (A thread entering a while loop until a condition is true is typically referred to as "spinning".)  How might a worker thread determine there is work to do?
-
-* It is now non-trivial to ensure that `run()` implements the required synchronous behavior.  How do you need to change the implementation of `run()` to determine that all tasks in the bulk task launch have completed?
-
-#### Step 3: Put Threads to Sleep When There is Nothing to Do ####
-
-__In this step please implement the class `TaskSystemParallelThreadPoolSleeping`.__
-
-One of the drawbacks of the step 2 implementation is that threads utilize a CPU core's execution resources as they "spin" waiting for something to do.  For example, worker threads might loop waiting for new tasks to arrive.  As another example, the main thread might loop waiting for the worker threads to complete all tasks so it can return from a call to `run()`.  This can hurt performance since CPU resources are used to run these threads even though the threads are not doing useful work.
-
-In this part of the assignment, we want you to improve the efficiency of your task system by putting threads to sleep until the condition they are waiting for is met.
-
-* Your implementation may choose to use condition variables to implement this behavior.  Condition variables are a synchronization primitive that enables threads to sleep (and occupy no CPU processing resources) while they are waiting for a condition to exist. Other threads "signal" waiting threads to wake up to see if the condition they were waiting for has been met. For example, your worker threads could be put to sleep if there is no work to be done (so they don't take CPU resources away from threads trying to do useful work).  As another example, your main application thread that calls `run()` might want to sleep while it waits for all the tasks in a bulk task launch to be completed by the worker threads. (Otherwise a spinning main thread would take CPU resources away from the worker threads!) 
-
-* Your implementation in this part of the assignment may have tricky race conditions to think about.  You'll need to consider many possible interleavings of thread behavior.
-
-* You might want to consider writing additional test cases to exercise your system.  __The assignment starter code includes the workloads that the grading script will use to grade the performance of your code, but we will also test the correctness of your implementation using a wider set of workloads that we are not providing in the starter code!__
-
-## Part B: Supporting Execution of Task Graphs
-
-In part B of the assignment you will extend your part A task system implementation to support the asynchronous launch of tasks that may have dependencies on previous tasks.  These inter-task dependencies create scheduling constraints that your task execution library must respect.
-
-The `ITaskSystem` interface has an additional method:
-
+class ITaskSystem {
+public:
+    ITaskSystem(int num_threads);
+    virtual ~ITaskSystem();
+    virtual const char* name() = 0;
+    virtual void run(IRunnable* runnable, int num_total_tasks) = 0;                       // synchronous bulk launch
     virtual TaskID runAsyncWithDeps(IRunnable* runnable, int num_total_tasks,
-                                    const std::vector<TaskID>& deps) = 0;
+                                    const std::vector<TaskID>& deps) = 0;                // async bulk launch w/ deps
+    virtual void sync() = 0;                                                              // wait for all prior launches
+};
+```
 
-`runAsyncWithDeps()` is similar to `run()` in that it also is used to perform a bulk launch of `num_total_tasks` tasks. However, it differs from `run()` in a number of ways...
+* `runTask(task_id, num_total_tasks)` — `task_id` is in `[0, num_total_tasks)`.
+* `run()` — synchronous; returns only after every task in the launch completes.
+* `runAsyncWithDeps()` — asynchronous; returns a `TaskID` immediately. Tasks may not start until all launches in `deps` have finished.
+* `sync()` — blocks until all prior launches complete.
 
-#### Asynchronous Task Launch ####
+### Part A: `part_a/tasksys.{h,cpp}`
 
-First, tasks created using `runAsyncWithDeps()` are executed by the task system _asynchronously_ with the calling thread. This means that `runAsyncWithDeps()`, should return to the caller _immediately_, even if the tasks have not completed execution. The method returns a unique identifier associated with this bulk task launch.
+Four implementations:
 
-The calling thread can determine when the bulk task launch has actually completed by calling `sync()`.
+1. **`TaskSystemSerial`** — executes tasks one-by-one on the calling thread. Correct baseline, no parallelism.
+2. **`TaskSystemParallelSpawn`** — spawns `num_threads - 1` worker threads at the start of each `run()`, joins them before returning. Uses an atomic counter for dynamic work stealing. Simple but pays thread creation/join overhead every launch.
+3. **`TaskSystemParallelThreadPoolSpinning`** — creates worker threads once (constructor). Workers spin on an atomic state word claiming task indices (`fetch_add`), and the main thread spins on a `done_` counter until all tasks finish. No sleeping; burns CPU while waiting.
+4. **`TaskSystemParallelThreadPoolSleeping`** — thread pool where workers sleep on `std::condition_variable` (`cv_work_`) until a launch arrives, and the caller sleeps on `cv_done_` until completion. Uses `state_` (generation + index) for dynamic work claiming. Optionally compiled with `STATIC_BLOCK` or `STATIC_ASSIGN` for static scheduling.
 
-    virtual void sync() = 0;
+All Part A classes implement `runAsyncWithDeps()` by delegating to `run()` (synchronous) and `sync()` as a no-op, since Part A only requires `run()`.
 
-`sync()` returns to the caller __only when the tasks associated with all prior bulk task launches have completed.__  For example, consider the following code:
+### Part B: `part_b/tasksys.{h,cpp}`
 
-    // assume taskA and taskB are valid instances of IRunnable...
+Only `TaskSystemParallelThreadPoolSleeping` needs a full implementation; the others delegate `runAsyncWithDeps()` to `run()` and return incremental IDs.
 
-    std::vector<TaskID> noDeps;  // empty vector
+Design:
+* A `Launch` struct represents one bulk task launch: runnable, task count, atomic `next` index (dynamic claiming), atomic `remaining` counter, `pending_deps` count, `done` flag, and a list of dependent launches.
+* `runAsyncWithDeps()` registers the launch, wires dependency edges (incrementing `pending_deps`), and enqueues the launch into a `std::deque<Launch*> ready_` when `pending_deps == 0`, notifying worker condition variables.
+* Workers pop from `ready_`, claim tasks via `l->next.fetch_add(1)`, and when `remaining` hits zero, call `completeLaunch()` which decrements `outstanding_`, marks dependents ready (decrementing their `pending_deps`), and wakes workers / the `sync()` waiter.
+* `sync()` waits on `done_cv_` until `outstanding_ == 0`, optionally pulling ready launches off the queue and running them on the calling thread to avoid idling.
+* `run()` is implemented as `runAsyncWithDeps()` + `sync()`.
 
-    ITaskSystem *t = new TaskSystem(num_threads);
-
-    // bulk launch of 4 tasks
-    TaskID launchA = t->runAsyncWithDeps(taskA, 4, noDeps);
-
-    // bulk launch of 8 tasks
-    TaskID launchB = t->runAsyncWithDeps(taskB, 8, noDeps);
-
-    // at this point tasks associated with launchA and launchB
-    // may still be running
-
-    t->sync();
-
-    // at this point all 12 tasks associated with launchA and launchB
-    // are guaranteed to have terminated
-
-As described in the comments above, the calling thread is not guaranteed tasks from previous calls to `runAsyncWithDeps()` have completed until the thread calls `sync()`.  To be precise, `runAsyncWithDeps()` tells your task system to perform a new bulk task launch, but your implementation has the flexibility to execute these tasks at any time prior to the next call to `sync()`.  Note that this specification means there is no guarantee that your implementation performs tasks from launchA prior to starting tasks from launchB!
-
-#### Support for Explicit Dependencies ####
-
-The second key detail of `runAsyncWithDeps()` is its third argument: a vector of TaskID identifiers that must refer to previous bulk task launches using `runAsyncWithDeps()`.  This vector specifies what prior tasks the tasks in the current bulk task launch depend on. __Therefore, your task runtime cannot begin execution of any task in the current bulk task launch until all tasks from the launches given in the dependency vector are complete!__  For example, consider the following example:
-
-    std::vector<TaskID> noDeps;  // empty vector
-    std::vector<TaskID> depOnA;
-    std::vector<TaskID> depOnBC;
-
-    ITaskSystem *t = new TaskSystem(num_threads);
-
-    TaskID launchA = t->runAsyncWithDeps(taskA, 128, noDeps);
-    depOnA.push_back(launchA);
-
-    TaskID launchB = t->runAsyncWithDeps(taskB, 2, depOnA);
-    TaskID launchC = t->runAsyncWithDeps(taskC, 6, depOnA);
-    depOnBC.push_back(launchB);
-    depOnBC.push_back(launchC);
-
-    TaskID launchD = t->runAsyncWithDeps(taskD, 32, depOnBC);
-    t->sync();
-
-The code above features four bulk task launches (taskA: 128 tasks, taskB: 2 tasks, taskC: 6 tasks, taskD: 32 tasks).  Notice that the launch of taskB and of taskC depend on taskA. The bulk launch of taskD (`launchD`) depends on the results of both `launchB` and `launchC`.  Therefore, while your task runtime is allowed to process tasks associated with `launchB` and `launchC` in any order (including in parallel), all tasks from these launches must begin executing after the completion of tasks from `launchA`, and they must complete before your runtime can begin executing any task from `launchD`.
-
-We can illustrate these dependencies visually as a __task graph__. A task graph is a directed acyclic graph (DAG), where nodes in the graph correspond to bulk task launches, and an edge from node X to node Y indicates a dependency of Y on the output of X.  The task graph for the code above is:
-
-<p align="center">
-    <img src="figs/task_graph.png" width=400>
-</p>
-
-Notice that if you were running the example above on a Myth machine with eight execution contexts, the ability to schedule the tasks from `launchB` and `launchC` in parallel might be quite useful, since neither bulk task launch on its own is sufficient to use all the execution resources of the machine.
-
-### Testing ###
-All of the tests with postfix `Async` should be used to test part B. The subset of tests included in the grading harness are described in `tests/README.md`, and all tests can be found in `tests/tests.h` and are listed in `tests/main.cpp`. To debug correctness, we've provided a small test `simple_test_async`. Take a look at the `simpleTest` function in `tests/tests.h`. `simple_test_async` should be small enough to debug using print statements or breakpoints inside `simpleTest`.
-
-We encourage you to create your own tests. Take a look at the existing tests in `tests/tests.h` for inspiration. We have also included a skeleton test composed of `class YourTask` and function `yourTest()` for you to build on if you so choose. For the tests you do create, make sure to add them to the list of tests and test names in `tests/main.cpp`, and adjust the variable `n_tests` accordingly. Please note that while you will be able to run your own tests with your solution, you will not be able to compile the reference solution to run your tests.
-
-### What You Need to Do ###
-
-You must extend your task system implementation that uses a thread pool (and sleeps) from part A to correctly implement `TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps()` and `TaskSystemParallelThreadPoolSleeping::sync()`. We also expect you to create at least one test, which can test either correctness or performance. See the `Testing` section above for more information. As a clarification, you will *need* to describe your own tests in the writeup, but our autograder will *NOT* test your test.
-**You do not need to implement the other `TaskSystem` classes in Part B.**
-
-As with Part A, we offer you the following tips to get started:
-* It may be helpful to think about the behavior of `runAsyncWithDeps()` as pushing a record corresponding to the bulk task launch, or perhaps records corresponding to each of the tasks in the bulk task launch onto a "work queue".  Once the record to work to do is in the queue, `runAsyncWithDeps()` can return to the caller.
-
-* The trick in this part of the assignment is performing the appropriate bookkeeping to track dependencies. What must be done when all the tasks in a bulk task launch complete? (This is the point when new tasks may become available to run.)
-
-* It can be helpful to have two data structures in your implementation: (1) a structure representing tasks that have been added to the system via a call to `runAsyncWithDeps()`, but are not yet ready to execute because they depend on tasks that are still running (these tasks are "waiting" for others to finish) and (2) a "ready queue" of tasks that are not waiting on any prior tasks to finish and can safely be run as soon as a worker thread is available to process them.
-
-* You need not worry about integer wrap around when generating unique task launch ids. We will not hit your task system with over 2^31 bulk task launches.
-
-* You can assume all programs will either call only `run()` or only `runAsyncWithDeps()`; that is, you do not need to handle the case where a `run()` call needs to wait for all proceeding calls to `runAsyncWithDeps()` to finish. Note that this assumption means you can implement `run()` using appropriate calls to `runAsyncWithDeps()` and `sync()`.
-
-* You can assume the only multithreading going on is the multiple threads created by/used by your implementation. That is, we won't be spawning additional threads and calling your implementation from those threads.
-
-__Implement your part B implementation in the `part_b/` sub-directory to compare to the correct reference implementation (`part_b/runtasks_ref_*`).__
-
-## Grading ##
-
-Points in this assignment will be assigned as follows,
+## Performance / Grading
 
 **Part A (50 points)**
-- 5 points for correctness of `TaskSystemParallelSpawn::run()` + 5 points for its performance.  (10 points total)
-- 10 points each for correctness `TaskSystemParallelThreadPoolSpinning::run()` and `TaskSystemParallelThreadPoolSleeping::run()` + 10 points each for the performance of these methods. (40 points total)
+* `TaskSystemParallelSpawn::run()` — 5 correctness + 5 performance
+* `TaskSystemParallelThreadPoolSpinning::run()` — 10 correctness + 10 performance
+* `TaskSystemParallelThreadPoolSleeping::run()` — 10 correctness + 10 performance
 
 **Part B (40 points)**
-- 30 points for correctness of `TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps()`, `TaskSystemParallelThreadPoolSleeping::run()`, and `TaskSystemParallelThreadPoolSleeping::sync()`
-- 10 points for performance of `TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps()`, `TaskSystemParallelThreadPoolSleeping::run()`, and `TaskSystemParallelThreadPoolSleeping::sync()`. For part B, you can ignore results for `Parallel + Always Spawn` and `Parallel + Thread Pool + Spin`. That is, you only need to pass `Parallel + Thread Pool + Sleep` for each test case. 
+* `TaskSystemParallelThreadPoolSleeping::runAsyncWithDeps()`, `run()`, `sync()` — 30 correctness + 10 performance. Only `Parallel + Thread Pool + Sleep` is evaluated for Part B performance.
 
-**Writeup (10 points)**
-- Please refer to the "Handin" section for more details.
+**Writeup (10 points)** — submitted separately to Gradescope.
 
-For each test, full performance points will be awarded for implementations within 20% (part A) and 50% (part B) of the provided reference implementation. Performance points are only awarded for implementations that return correct answers. As stated before, we may also test the _correctness_ of your implementation using a wider set of workloads that we are not providing in the starter code.
+Full performance credit for Part A: within 20% of the reference; Part B: within 50%. Performance points require correct results. Correctness is also checked on additional hidden workloads.
 
-## Handin ##
+Reference results are recorded in `part_a/part_a_harness.txt` and `part_b/part_b_harness.txt`.
 
-Please submit your work using [Gradescope](https://www.gradescope.com/).  Your submission should include both your task system code, and a writeup describing your implementation.  We are expecting the following five files in the handin:
+## Handin
 
- * part_a/tasksys.cpp
- * part_a/tasksys.h
- * part_b/tasksys.cpp
- * part_b/tasksys.h
- * Your write-up PDF (submit to gradescope write-up assignment)
+Submit via Gradescope.
 
-#### Code Handin ####
+**Code handin** (`asst2.tar.gz` to Assignment 2 (Code)):
 
-We ask you to submit source files `part_a/tasksys.cpp|.h` and `part_b/tasksys.cpp|.h` in a compressed file. You can create a directory (e.g named `asst2_submission`) with sub-directories `part_a` and `part_b`, drop the relevant files in, compress the directory by running `tar -czvf asst2.tar.gz asst2_submission`, and upload it. Please submit the **compressed file** `asst2.tar.gz` to assignment *Assignment 2 (Code)* on Gradescope.
+```
+asst2_submission/
+├── part_a/
+│   ├── tasksys.cpp
+│   └── tasksys.h
+└── part_b/
+    ├── tasksys.cpp
+    └── tasksys.h
+```
 
-Before submitting the source files, make sure that all code is compilable and runnable! We should be able to drop these files into a clean starter code tree, type `make`, and then execute your program without manual intervention.
+Create it with:
 
-Our grading scripts will run the checker code provided to you in the starter code to determine performance points.  _We will also run your code on other applications that are not provided in the starter code to further test its correctness!_ The grading script will be run *after* the assignment is due.
+```bash
+mkdir -p asst2_submission/part_a asst2_submission/part_b
+cp part_a/tasksys.cpp part_a/tasksys.h asst2_submission/part_a/
+cp part_b/tasksys.cpp part_b/tasksys.h asst2_submission/part_b/
+tar -czvf asst2.tar.gz asst2_submission
+```
 
-#### Writeup Handin ####
+Make sure the code compiles with `make` and runs without manual intervention when dropped into a clean starter tree.
 
-Please submit a brief writeup to the assignment *Assignment 2 (Write-up)* on Gradescope, addressing the following:
+**Writeup handin** (PDF to Assignment 2 (Write-up)) — address:
+1. Your task system implementation (thread management, static vs dynamic assignment, Part B dependency tracking).
+2. Why simpler implementations sometimes match or beat advanced ones on certain tests.
+3. One test you implemented: what it checks and how you verified results.
 
- 1. Describe your task system implementation (1 page is fine).  In additional to a general description of how it works, please make sure you address the following questions:
-  * How did you decide to manage threads? (e.g., did you implement a thread pool?)
-  * How does your system assign tasks to worker threads? Did you use static or dynamic assignment?
-  * How did you track dependencies in Part B to ensure correct execution of task graphs?
+## Tutorial
 
- 2. In Part A, you may have noticed that simpler task system implementations (e.g., a completely serial implementation, or the spawn threads every launch implementation), perform as well as or sometimes better than the more advanced implementations.  Please explain why this is the case, citing certain tests as examples.  For example, in what situations did the sequential task system implementation perform best? Why?  In what situations did the spawn-every-launch implementation perform as well as the more advanced parallel implementations that use a thread pool?  When does it not?
- 3. Describe one test that you implemented for this assignment. What does the test do, what is it meant to check, and how did you verify that your solution to the assignment did well on your test? Did the result of the test you added cause you to change your assignment implementation?
+See `tutorial/README.md` and `tutorial/tutorial.cpp` for examples of C++ threads, `std::mutex`, `std::lock_guard`/`std::unique_lock`, `std::condition_variable`, and `std::atomic`.
